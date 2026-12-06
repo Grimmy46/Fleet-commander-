@@ -26,11 +26,15 @@ jobs:
           cache: npm
       - name: Install dependencies
         run: npm ci --no-audit --no-fund
-      - name: Syntax check Electron entry and legacy game
-        run: for f in electron/main.js js/*.js; do node --check "$f" || exit 1; done
-      - name: Game loop timing test
-        run: node tests/gameloop.test.mjs
-      - name: Build new engine
+      - name: Syntax check Electron entry, game sources, tools, tests and legacy game
+        # src/ has "type": "module", so node checks those files as ES modules.
+        run: |
+          for f in electron/main.js js/*.js $(find src tools tests -name '*.js' -o -name '*.mjs' | sort); do
+            node --check "$f" || exit 1
+          done
+      - name: Simulation tests
+        run: node tests/sim.test.mjs
+      - name: Build game
         run: npm run build:renderer
       - name: Install headless browser
         run: |
@@ -38,8 +42,8 @@ jobs:
           npx playwright install --with-deps chromium
       - name: Legacy 0.14 game smoke test
         run: node tests/smoke-test.js
-      - name: New engine smoke test
-        run: node tests/engine-smoke-test.js
+      - name: Game smoke test
+        run: node tests/game-smoke-test.js
       - name: Upload screenshots
         if: always()
         uses: actions/upload-artifact@v4
@@ -67,7 +71,7 @@ jobs:
         run: |
           BASE=$(node -p "require('./package.json').version.split('.').slice(0,2).join('.')")
           npm version "$BASE.${{ github.run_number }}" --no-git-tag-version --allow-same-version
-      - name: Build new engine
+      - name: Build game
         run: npm run build:renderer
       - name: Build installer and portable exe
         run: npx electron-builder --win nsis portable --x64 --publish never
