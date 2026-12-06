@@ -230,8 +230,41 @@ export function drawFleet(ctx, cam, world, realTime, topInset = 0, bottomInset =
 }
 
 const edge = new Float32Array(32);     // edge-arrow label positions used this frame
-const labels = new Float32Array(64);   // label positions used this frame (x, y pairs)
-let nLabels = 0;
+const labelAt = new Map();              // contact id -> where its label goes this frame
+const spots = [];                       // scratch: contacts on screen, top to bottom
+
+// Decide where every contact's label goes before anything is drawn.
+// Contacts that travel together get their labels in one column to the right
+// of the whole group, top to bottom in the order the contacts sit, so no
+// label lies across a neighbour's icon or another label.
+function placeLabels(cam, threats) {
+  labelAt.clear();
+  spots.length = 0;
+  for (const t of threats) {
+    if (!t.detected) continue;
+    const p = worldToScreen(cam, t.x, t.y);
+    spots.push({ id: t.id, x: p.x, y: p.y, wide: t.kind === 'surface', lx: 0, ly: 0 });
+  }
+  spots.sort((a, b) => a.y - b.y || a.x - b.x);
+  for (let i = 0; i < spots.length; i++) {
+    const s = spots[i];
+    // Clear of every icon near this one.
+    let right = s.x;
+    for (const o of spots) if (Math.abs(o.x - s.x) < 60 && Math.abs(o.y - s.y) < 60) right = Math.max(right, o.x);
+    s.lx = right + 20;
+    s.ly = s.y;
+    for (let k = 0; k < 8; k++) {
+      let hit = false;
+      for (let j = 0; j < i; j++) {
+        const o = spots[j];
+        const w = s.wide || o.wide ? 132 : 64;
+        if (Math.abs(o.lx - s.lx) < w && Math.abs(o.ly - s.ly) < 30) { s.ly = o.ly + 30; hit = true; }
+      }
+      if (!hit) break;
+    }
+    labelAt.set(s.id, { x: s.lx, y: s.ly });
+  }
+}
 
 // Tail behind something that flies: fades from `rgb` to nothing.
 function tail(ctx, p, heading, len, rgb, alpha, width) {
@@ -312,7 +345,7 @@ export function drawCombat(ctx, cam, world, fc, view, realTime, topInset = 0, bo
 
   // Inbound missiles and boats
   ctx.textBaseline = 'middle';
-  nLabels = 0;
+  placeLabels(cam, c.threats);
   for (const t of c.threats) {
     if (!t.detected) continue;
     const p = worldToScreen(cam, t.x, t.y);
@@ -381,19 +414,12 @@ export function drawCombat(ctx, cam, world, fc, view, realTime, topInset = 0, bo
     // Track number and time to impact. Labels of missiles flying together
     // step down the screen instead of printing on top of each other.
     const strong = locked || hovering || close;
-    const lx = p.x + 20;
-    let ly = p.y;
-    for (let k = 0; k < 6; k++) {
-      let hit = false;
-      for (let j = 0; j < nLabels; j++) {
-        if (Math.abs(labels[j * 2] - lx) < 64 && Math.abs(labels[j * 2 + 1] - ly) < 30) { ly = labels[j * 2 + 1] + 30; hit = true; }
-      }
-      if (!hit) break;
-    }
-    if (nLabels < 32) { labels[nLabels * 2] = lx; labels[nLabels * 2 + 1] = ly; nLabels++; }
-    if (ly !== p.y) {
-      ctx.strokeStyle = `rgba(${HOSTILE_RGB}, 0.35)`; ctx.lineWidth = 1;
-      ctx.beginPath(); ctx.moveTo(p.x + 12, p.y + 4); ctx.lineTo(lx - 3, ly - 6); ctx.stroke();
+    const at = labelAt.get(t.id);
+    const lx = at.x, ly = at.y;
+    if (ly !== p.y || lx > p.x + 21) {
+      // A leader ties a label that had to move back to its contact.
+      ctx.strokeStyle = `rgba(${HOSTILE_RGB}, 0.4)`; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(p.x + 11, p.y + (ly > p.y ? 3 : ly < p.y ? -3 : 0)); ctx.lineTo(lx - 4, ly); ctx.stroke();
     }
     ctx.textAlign = 'left';
     if ('letterSpacing' in ctx) ctx.letterSpacing = '1px';
