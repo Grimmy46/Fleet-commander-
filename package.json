@@ -1,6 +1,6 @@
 {
   "name": "hormuz-fleet-command",
-  "version": "0.30.0",
+  "version": "0.31.0",
   "description": "Hormuz - Fleet Command",
   "main": "electron/main.js",
   "scripts": {

@@ -42,7 +42,7 @@ export function attachInput(canvas, cam, actions) {
 
   canvas.addEventListener('pointermove', (e) => {
     const p = pos(e);
-    actions.onCursor(screenToWorld(cam, p.x, p.y), e.pointerType);
+    actions.onCursor(p, e.pointerType);
     const ptr = pointers.get(e.pointerId);
     if (!ptr) return;
     const dx = p.x - ptr.x, dy = p.y - ptr.y;
@@ -76,6 +76,8 @@ export function attachInput(canvas, cam, actions) {
     if (e.type !== 'pointerup' || ptr.moved) return;
     // A right-click, or a tap on a touch screen, sets the course.
     if (ptr.button === 2 || ptr.type === 'touch') {
+      // On a missile: a tap locks it, a right-click drops the lock.
+      if (actions.onTarget(ptr.x, ptr.y, ptr.type === 'touch')) return;
       const w = screenToWorld(cam, ptr.x, ptr.y);
       actions.orderMove(w.x, w.y, e.shiftKey || ptr.shift);
     }
@@ -88,7 +90,7 @@ export function attachInput(canvas, cam, actions) {
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
     if (!actions.canPlay()) {
-      if (k === 'Enter' || k === ' ') { e.preventDefault(); actions.start(); }
+      if (k === 'Enter' || (k === ' ' && !actions.isOver())) { e.preventDefault(); actions.start(); }
       return;
     }
     if (e.repeat && !['w', 's', '+', '-', '='].includes(k)) return;
@@ -105,7 +107,9 @@ export function attachInput(canvas, cam, actions) {
       case 'h': case '?': actions.toggleHelp(); break;
       case 'Escape': actions.closeHelp(); break;
       case 'Home': actions.regionView(); break;
-      case ' ': break;   // reserved: fire, in the next build
+      case ' ': actions.fire(); break;
+      case 'c': actions.clearLocks(); break;
+      case 'm': actions.toggleMute(); break;
       default: return;
     }
     e.preventDefault();

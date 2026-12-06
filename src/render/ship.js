@@ -3,33 +3,15 @@ import { ARLEIGH_BURKE } from '../data/shipShapes.js';
 import { mapScaleAtY, xy2ll } from '../sim/geo.js';
 import { KTS } from '../sim/ship.js';
 import { worldToScreen } from './camera.js';
+import { drawBurke, drawBurkeIcon } from './shipArt.js';
 import { C, FONT_MONO, FONT_SANS } from './theme.js';
 import { fmtTravel, fmtRangeNm } from './units.js';
 
-const ICON_LEN = 34;        // px: the ship never draws shorter than this
+const ICON_LEN = 44;        // px: the ship never draws shorter than this
 const TRAIL_STEP = 140;     // map metres between wake samples
 const TRAIL_MAX = 520;
 
-function shapePath(points, closed) {
-  const p = new Path2D();
-  p.moveTo(points[0][0], points[0][1]);
-  for (let i = 1; i < points.length; i++) p.lineTo(points[i][0], points[i][1]);
-  if (closed) p.closePath();
-  return p;
-}
-const HULL = shapePath(ARLEIGH_BURKE.hull, true);
-const DETAILS = ARLEIGH_BURKE.details.map((d) => ({ kind: d.kind, closed: d.closed !== false, path: shapePath(d.points, d.closed !== false) }));
 const HALF_LEN = ARLEIGH_BURKE.lengthM / 2;
-
-const DETAIL_STYLE = {
-  gun: 'rgba(255, 214, 140, 0.95)',
-  vls: 'rgba(140, 235, 190, 0.9)',
-  ciws: 'rgba(255, 190, 140, 0.9)',
-  mast: 'rgba(235, 245, 255, 0.95)',
-  helipad: 'rgba(150, 205, 235, 0.55)',
-  stack: 'rgba(150, 205, 235, 0.7)',
-  superstructure: 'rgba(170, 220, 245, 0.8)'
-};
 
 export function createShipView() {
   return { trail: [], pings: [] };
@@ -157,7 +139,8 @@ export function drawCourse(ctx, cam, ship, realTime) {
 
   const eta = ship.orderedSpeed > 0.1 ? dist / ship.orderedSpeed : Infinity;
   const label = `${fmtRangeNm(dist)}  ·  ${Number.isFinite(eta) ? fmtTravel(eta) : 'ENGINES STOPPED'}`;
-  drawTag(ctx, cam, e.x, e.y - 9, 22, label, C.ink);
+  // Right next to the ship the name tag is already there: no second tag on top of it.
+  if (Math.hypot(e.x - start.x, e.y - start.y) > 120) drawTag(ctx, cam, e.x, e.y - 9, 22, label, C.ink);
 }
 
 // A small label beside a point; flips to the left side near the screen edge.
@@ -178,8 +161,6 @@ export function drawShip(ctx, cam, ship, realTime) {
   const trueLen = ARLEIGH_BURKE.lengthM / cam.mpp;                 // px at true scale
   const icon = trueLen < ICON_LEN;
   const scale = icon ? ICON_LEN / ARLEIGH_BURKE.lengthM : 1 / cam.mpp;
-  // Far away the hull is drawn fatter so it still reads as a ship.
-  const fat = 1 + 1.25 * Math.max(0, Math.min(1, (ICON_LEN * 3 - trueLen) / (ICON_LEN * 2)));
   const far = Math.max(0, Math.min(1, (ICON_LEN * 1.7 - trueLen) / (ICON_LEN * 0.7)));   // 1 = icon view, 0 = close up
 
   // Marker ring so the ship is easy to find on the wide map.
@@ -200,7 +181,7 @@ export function drawShip(ctx, cam, ship, realTime) {
   }
 
   // Heading line: where the ship will be in three minutes.
-  if (ship.speed > 0.3) {
+  if (ship.speed > 0.3 && !ship.lost) {
     const ahead = Math.min(Math.max(ship.speed * 180 * mapScaleAtY(ship.y) / cam.mpp, 18), 150);
     const bow = HALF_LEN * scale;
     const dx = Math.sin(ship.heading), dy = -Math.cos(ship.heading);
@@ -233,46 +214,33 @@ export function drawShip(ctx, cam, ship, realTime) {
     ctx.restore();
   }
 
+  // Far away: a bold icon at a fixed size. Close up: the real plan view at true scale.
+  // The two cross-fade so there is no pop when zooming.
+  const mix = Math.max(0, Math.min(1, (trueLen - ICON_LEN) / (ICON_LEN * 0.5)));
   ctx.save();
   ctx.translate(s.x, s.y);
   ctx.rotate(ship.heading - Math.PI / 2);
-  ctx.scale(scale, scale * fat);
-  ctx.lineJoin = 'round';
-  ctx.strokeStyle = C.ownGlow;
-  ctx.lineWidth = 7 / scale;
-  ctx.stroke(HULL);
-  ctx.fillStyle = icon ? '#cfeeff' : 'rgba(16, 38, 54, 0.96)';
-  ctx.fill(HULL);
-  ctx.strokeStyle = icon ? '#ffffff' : C.own;
-  ctx.lineWidth = (icon ? 1 : 1.6) / scale;
-  ctx.stroke(HULL);
-
-  // Deck detail fades in as the ship gets big enough to show it.
-  const detail = Math.max(0, Math.min(1, (trueLen - 110) / 110));
-  if (detail > 0) {
-    ctx.globalAlpha = detail;
-    ctx.lineWidth = 1.1 / scale;
-    for (const d of DETAILS) {
-      ctx.strokeStyle = DETAIL_STYLE[d.kind] || DETAIL_STYLE.superstructure;
-      if (d.closed && (d.kind === 'superstructure' || d.kind === 'stack')) {
-        ctx.fillStyle = 'rgba(40, 80, 105, 0.35)';
-        ctx.fill(d.path);
-      }
-      ctx.stroke(d.path);
-    }
-    ctx.globalAlpha = 1;
+  const dim = ship.lost ? 0.4 : 1;
+  if (mix < 1) {
+    ctx.globalAlpha = (1 - mix) * dim;
+    drawBurkeIcon(ctx, Math.max(ICON_LEN, trueLen));
+  }
+  if (mix > 0) {
+    ctx.globalAlpha = mix * dim;
+    ctx.scale(1 / cam.mpp, 1 / cam.mpp);
+    drawBurke(ctx, 1 / cam.mpp, { detail: Math.max(0, Math.min(1, (trueLen - 50) / 330)) });
   }
   ctx.restore();
 
   // Name tag
-  const off = icon ? 34 : Math.min(HALF_LEN * scale * 0.5 + 40, 120);
+  const off = Math.max(34, Math.min(HALF_LEN * scale * 0.5 + 23, 120));
   const kts = ship.speed / KTS;
   ctx.font = `600 13px ${FONT_SANS}`;
   ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
   if ('letterSpacing' in ctx) ctx.letterSpacing = '1.5px';
   const name = ship.name;
-  const sub = ship.aground ? 'STOPPED · LAND AHEAD' : kts >= 0.5 ? `${kts.toFixed(0)} KTS` : ship.waypoints.length ? 'GETTING UNDER WAY' : 'HOLDING';
+  const sub = ship.lost ? 'LOST' : ship.aground ? 'STOPPED · LAND AHEAD' : kts >= 0.5 ? `${kts.toFixed(0)} KTS` : ship.waypoints.length ? 'GETTING UNDER WAY' : 'HOLDING';
   const wName = ctx.measureText(name).width;
   ctx.font = `500 12px ${FONT_MONO}`;
   const wSub = ctx.measureText(sub).width;
@@ -285,7 +253,7 @@ export function drawShip(ctx, cam, ship, realTime) {
   ctx.fillStyle = C.ink;
   ctx.fillText(name, bx, by - 9);
   ctx.font = `500 12px ${FONT_MONO}`;
-  ctx.fillStyle = ship.aground ? C.warn : 'rgba(170, 215, 240, 0.9)';
+  ctx.fillStyle = ship.aground || ship.lost ? C.warn : 'rgba(170, 215, 240, 0.9)';
   ctx.fillText(sub, bx, by + 9);
   if ('letterSpacing' in ctx) ctx.letterSpacing = '0px';
 }

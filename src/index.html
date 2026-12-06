@@ -19,6 +19,7 @@
   <div id="hint" hidden></div>
   <div id="toast" role="status" aria-live="polite" hidden></div>
   <div id="follow" hidden>FOLLOWING SHIP · F</div>
+  <div id="threat" role="status" aria-live="assertive" hidden><b id="threatHead">MISSILES INBOUND</b><span id="threatInfo"></span></div>
 
   <aside id="help" hidden>
     <h2>Controls</h2>
@@ -33,6 +34,10 @@
       <dt>P</dt><dd>Pause</dd>
       <dt>F</dt><dd>Follow the ship</dd>
       <dt>Home</dt><dd>Whole region</dd>
+      <dt>Hold cursor on a missile</dt><dd>Lock it (up to 4)</dd>
+      <dt>Space</dt><dd>Fire at everything locked</dd>
+      <dt>C</dt><dd>Clear the locks</dd>
+      <dt>M</dt><dd>Sound on or off</dd>
       <dt>H</dt><dd>Show or hide this list</dd>
     </dl>
   </aside>
@@ -63,10 +68,19 @@
         <button data-ts="120" title="Key 4">×120</button>
       </div>
     </div>
-    <div class="cell grow" id="cellCursor">
-      <label>CURSOR</label>
-      <div class="row"><output id="cur">—</output></div>
+    <div class="cell" id="cellWeapon" hidden>
+      <label>SM-2 <span id="mag">32</span></label>
+      <div class="row">
+        <span id="locks" class="pips" aria-label="Locks"><i></i><i></i><i></i><i></i></span>
+        <button id="fireBtn" title="Fire at everything locked (Space)">FIRE</button>
+      </div>
     </div>
+    <div class="cell" id="cellHull" hidden>
+      <label>HULL</label>
+      <div class="row"><span id="hull" class="pips" aria-label="Hull"><i></i><i></i><i></i></span></div>
+    </div>
+    <div class="grow"></div>
+    <button id="muteBtn" title="Sound on or off (M)" aria-label="Sound"><i class="spk"></i></button>
     <button id="helpBtn" title="Controls (H)" aria-label="Controls">?</button>
   </footer>
 
@@ -82,6 +96,16 @@
       </ul>
       <button id="startBtn">Take command</button>
       <p class="ver" id="ver"></p>
+    </div>
+  </section>
+
+  <section id="end" role="dialog" aria-modal="true" aria-labelledby="endTitle" hidden>
+    <div class="card">
+      <p class="kicker" id="endKicker"></p>
+      <h1 id="endTitle"></h1>
+      <p class="lead" id="endLead"></p>
+      <dl id="endStats"></dl>
+      <button id="againBtn">Go again</button>
     </div>
   </section>
 </div>

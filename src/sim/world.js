@@ -7,12 +7,14 @@ import { createRng } from './rng.js';
 import { createShip, updateShip, KTS, MAX_SPEED_KTS } from './ship.js';
 import { ll2xy, isLandXY, inPlayable } from './geo.js';
 import { findRoute } from './nav.js';
+import { createCombat, updateCombat, threatsActive, HULL, COMBAT_MAX_SCALE } from './combat.js';
 
 export const STEP = 1 / 30;
 export const TIME_SCALES = [1, 5, 20, 120];
 export const START = { lat: 26.05, lon: 55.75, headingDeg: 60 };
 
-export function createWorld({ seed = 144 } = {}) {
+// attack: false gives a quiet sea (no missile waves), for sailing tests.
+export function createWorld({ seed = 144, attack = true } = {}) {
   return {
     seed,
     rng: createRng(seed),
@@ -21,16 +23,26 @@ export function createWorld({ seed = 144 } = {}) {
     timeScale: 1,
     paused: false,
     acc: 0,             // fraction of a step carried to the next frame
-    ship: createShip(START),
+    ship: Object.assign(createShip(START), { hull: HULL, maxHull: HULL, lost: false }),
+    combat: createCombat({ attack }),
     events: []          // things the screen should react to: {type, time, ...}
   };
 }
 
+// Start again from the beginning, keeping the same world object so
+// everything that holds a reference to it stays valid.
+export function resetWorld(world, { seed = world.seed + 1, attack = world.combat.attack } = {}) {
+  const fresh = createWorld({ seed, attack });
+  for (const k of Object.keys(world)) delete world[k];
+  return Object.assign(world, fresh);
+}
+
 function tick(world) {
-  const ev = updateShip(world.ship, STEP);
+  const ev = world.ship.lost ? null : updateShip(world.ship, STEP);
   world.ticks++;
   world.time = world.ticks * STEP;
   if (ev) world.events.push({ type: ev, time: world.time });
+  updateCombat(world, STEP);
 }
 
 // Real-time update: dt is real seconds since the last frame.
@@ -39,7 +51,12 @@ export function stepWorld(world, dt) {
   world.acc += (dt * world.timeScale) / STEP;
   const n = Math.floor(world.acc + 1e-7);
   world.acc -= n;
-  for (let i = 0; i < n; i++) tick(world);
+  const scale = world.timeScale;
+  for (let i = 0; i < n; i++) {
+    tick(world);
+    // A missile was just detected and the clock dropped: do not run the rest of this frame at the old speed.
+    if (world.timeScale < scale) { world.acc = 0; return i + 1; }
+  }
   return n;
 }
 
@@ -59,6 +76,7 @@ export function orderMove(world, lat, lon, { append = false } = {}) {
 
 export function orderMoveXY(world, x, y, { append = false } = {}) {
   const ship = world.ship;
+  if (ship.lost) return false;
   if (!inPlayable(x, y) || isLandXY(x, y)) return false;
   const from = append && ship.waypoints.length ? ship.waypoints[ship.waypoints.length - 1] : ship;
   const route = findRoute(from.x, from.y, x, y);
@@ -80,12 +98,19 @@ export function orderSpeed(world, kts) {
 }
 
 export function setTimeScale(world, n) {
-  world.timeScale = Math.max(1, Math.min(TIME_SCALES[TIME_SCALES.length - 1], n));
+  // No fast-forwarding through an attack.
+  const top = threatsActive(world) ? COMBAT_MAX_SCALE : TIME_SCALES[TIME_SCALES.length - 1];
+  world.timeScale = Math.max(1, Math.min(top, n));
   return world.timeScale;
 }
 
 // Small stable fingerprint of the state, for replay tests.
 export function worldHash(world) {
   const s = world.ship;
-  return [world.ticks, s.x.toFixed(3), s.y.toFixed(3), s.heading.toFixed(6), s.speed.toFixed(6), s.waypoints.length, world.rng.state].join('|');
+  const c = world.combat;
+  let sum = 0;
+  for (const t of c.threats) sum += t.x + t.y;
+  for (const m of c.interceptors) sum += m.x - m.y;
+  return [world.ticks, s.x.toFixed(3), s.y.toFixed(3), s.heading.toFixed(6), s.speed.toFixed(6), s.waypoints.length, world.rng.state,
+    s.hull, c.wave, c.threats.length, c.interceptors.length, c.magazine, sum.toFixed(2), c.over || '-'].join('|');
 }
