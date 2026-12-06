@@ -3,22 +3,34 @@
 // Orders go out through the `actions` it is given.
 import { KTS } from '../sim/ship.js';
 import { fmtBearing, fmtClock, NM } from '../render/units.js';
-import { threatsActive, timeToImpact, realDist, COMBAT_MAX_SCALE } from '../sim/combat.js';
+import { threatsActive, timeToImpact, realDist, maxTimeScale, fleetDistance, GUN } from '../sim/combat.js';
 import { VERSION, BUILD_NAME } from '../version.js';
 
 const $ = (id) => document.getElementById(id);
 
 const TOUCH = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
 
-// Missile-defence hints: shown the moment they matter, ahead of the others.
+// Combat hints: shown the moment they matter, ahead of the others.
 const COMBAT_HINTS = TOUCH ? {
   lock: '<b>Missile inbound.</b> <kbd>Tap</kbd> it to lock.',
   fire: 'Locked. Press <kbd>FIRE</kbd> to launch.',
-  more: 'A miss means it is still coming. Lock it and fire again.'
+  more: 'A miss means it is still coming. Lock it and fire again.',
+  orders: '<b>New orders: rejoin the fleet.</b> <kbd>Tap</kbd> near the FLEET marker to set course.',
+  boats: '<b>Attack boats.</b> Missiles cannot hit them. Tap <kbd>GUN</kbd>, then tap the boats.',
+  gunfire: 'Locked. Shells miss at long range: let the <b>hit chance</b> climb, then press <kbd>FIRE</kbd>.',
+  again: 'Locks stay on: <kbd>FIRE</kbd> again for another burst. The gun has 240 rounds, so make them count.',
+  masked: '<b>The gun cannot fire dead astern.</b> Turn the ship a little to bring it to bear.',
+  both: '<b>Missiles and boats.</b> <kbd>SM-2</kbd> for missiles, <kbd>GUN</kbd> for boats.'
 } : {
   lock: '<b>Missile inbound.</b> Hold the cursor on it to lock.',
   fire: 'Locked. Press <kbd>Space</kbd> to fire.',
-  more: 'A miss means it is still coming. Lock it and fire again.'
+  more: 'A miss means it is still coming. Lock it and fire again.',
+  orders: '<b>New orders: rejoin the fleet.</b> <kbd>Right-click</kbd> near the FLEET marker to set course.',
+  boats: '<b>Attack boats.</b> Missiles cannot hit them. Press <kbd>Tab</kbd> for the gun, then lock the boats.',
+  gunfire: 'Locked. Shells miss at long range: let the <b>hit chance</b> climb, then press <kbd>Space</kbd>.',
+  again: 'Locks stay on: <kbd>Space</kbd> again for another burst. The gun has 240 rounds, so make them count.',
+  masked: '<b>The gun cannot fire dead astern.</b> Turn the ship a little to bring it to bear.',
+  both: '<b>Missiles and boats.</b> <kbd>Tab</kbd> switches: SM-2 for missiles, gun for boats.'
 };
 
 // Shown one at a time, each replaced once the player has done it.
@@ -40,6 +52,8 @@ export function createHud(actions) {
     start: $('start'), startBtn: $('startBtn'), pauseBtn: $('pauseBtn'), bar: $('bar'),
     threat: $('threat'), threatHead: $('threatHead'), threatInfo: $('threatInfo'),
     cellWeapon: $('cellWeapon'), cellHull: $('cellHull'), mag: $('mag'), fireBtn: $('fireBtn'), muteBtn: $('muteBtn'),
+    wpnSm2: $('wpnSm2'), wpnGun: $('wpnGun'), gunRounds: $('gunRounds'), wpnKey: $('wpnKey'),
+    orders: $('orders'), ordersText: $('ordersText'), ordersInfo: $('ordersInfo'),
     locks: [...$('locks').children], hull: $('hull'), hullPips: [...$('hull').children],
     end: $('end'), endKicker: $('endKicker'), endTitle: $('endTitle'), endLead: $('endLead'), endStats: $('endStats'), againBtn: $('againBtn')
   };
@@ -62,6 +76,8 @@ export function createHud(actions) {
   for (const b of timeBtns) press(b, () => actions.setTimeScale(Number(b.dataset.ts)));
   press($('helpBtn'), () => actions.toggleHelp());
   press(el.fireBtn, () => actions.fire());
+  press(el.wpnSm2, () => actions.selectWeapon('sm2'));
+  press(el.wpnGun, () => actions.selectWeapon('gun'));
   press(el.muteBtn, () => actions.toggleMute());
   el.againBtn.addEventListener('click', () => actions.restart());
   el.startBtn.addEventListener('click', () => actions.start());
@@ -132,6 +148,12 @@ export function combatHintDone(hud, id) {
   hud.el.hint.classList.remove('alert');
 }
 
+// A new game: every combat hint may be shown again.
+export function forgetHints(hud) {
+  for (const k of [...hud.hintDone]) if (k.startsWith('c:')) hud.hintDone.delete(k);
+  resetHints(hud);
+}
+
 export function resetHints(hud) {
   clearTimeout(hud.hintTimer);
   hud.combatHint = null;
@@ -144,15 +166,18 @@ export function showEnd(hud, won, world) {
   const { el } = hud, st = world.combat.stats;
   el.end.classList.toggle('lost', !won);
   el.endKicker.textContent = `ZAFIR STRAIT · ${fmtClock(world.time).slice(0, 5)}`;
-  el.endTitle.textContent = won ? 'ATTACK DEFEATED' : `${world.ship.name} LOST`;
+  const boats = st.boats > 0;
+  const lastBoat = world.combat.lostTo === 'boat';
+  el.endTitle.textContent = won ? 'BACK WITH THE FLEET' : `${world.ship.name} LOST`;
   el.endLead.textContent = won
-    ? (st.hits ? 'The ship took damage but she is still afloat and the sky is clear.' : 'Every missile was stopped short of the ship.')
-    : 'Too many missiles got through.';
+    ? (st.hits ? 'The ship took damage, but she is under the fleet\'s guns now.' : 'Not a scratch. The ship is under the fleet\'s guns.')
+    : lastBoat ? 'The boats got alongside.' : 'Too many missiles got through.';
   const rows = [
     ['Missiles destroyed', `${st.killed} / ${st.threats}`],
-    ['Interceptors fired', String(st.fired)],
-    ['Hits taken', String(st.hits)]
+    ['Interceptors fired', String(st.fired)]
   ];
+  if (boats) rows.push(['Boats destroyed', `${st.boatsKilled} / ${st.boats}`], ['Gun rounds fired', String(st.gunFired)]);
+  rows.push(['Hits taken', String(st.hits)]);
   el.endStats.innerHTML = rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('');
   el.againBtn.textContent = won ? 'Go again' : 'Try again';
   el.end.hidden = false;
@@ -179,7 +204,7 @@ function set(hud, key, node, value) {
   if (hud.last[key] !== value) { hud.last[key] = value; node.textContent = value; }
 }
 
-export function updateHud(hud, world, cam, fc) {
+export function updateHud(hud, world, cam, fc, weapon = 'sm2') {
   const ship = world.ship;
   const { el } = hud;
   set(hud, 'spd', el.spd, (ship.speed / KTS).toFixed(0));
@@ -204,10 +229,36 @@ export function updateHud(hud, world, cam, fc) {
     el.cellHull.hidden = !armed;
   }
   const active = threatsActive(world);
-  if (hud.last.active !== active) {
-    hud.last.active = active;
+  const cap = maxTimeScale(world);
+  if (hud.last.active !== active || hud.last.cap !== cap) {
+    hud.last.active = active; hud.last.cap = cap;
     document.body.classList.toggle('combat', active);
-    for (const b of hud.timeBtns) b.classList.toggle('held', active && Number(b.dataset.ts) > COMBAT_MAX_SCALE);
+    for (const b of hud.timeBtns) b.classList.toggle('held', Number(b.dataset.ts) > cap);
+  }
+  // The gun comes on line with the order to fall back: one weapon at first, then two.
+  const gunOn = c.phase === 'fallback';
+  if (hud.last.gunOn !== gunOn) {
+    hud.last.gunOn = gunOn;
+    el.wpnGun.hidden = !gunOn;
+    el.wpnKey.hidden = !gunOn || TOUCH;
+    el.wpnGun.classList.toggle('fresh', gunOn);
+    el.orders.hidden = !gunOn;
+    document.body.classList.toggle('fallback', gunOn);
+  }
+  if (hud.last.weapon !== weapon) {
+    hud.last.weapon = weapon;
+    el.wpnSm2.classList.toggle('on', weapon === 'sm2');
+    el.wpnGun.classList.toggle('on', weapon === 'gun');
+    if (weapon === 'gun') el.wpnGun.classList.remove('fresh');
+    el.fireBtn.title = weapon === 'gun' ? 'Fire a burst at every locked boat (Space)' : 'Fire at everything locked (Space)';
+  }
+  if (gunOn) {
+    set(hud, 'gunRounds', el.gunRounds, String(c.gunRounds));
+    const gunState = c.gunRounds === 0 ? 'out' : c.gunRounds <= 30 ? 'low' : '';
+    if (hud.last.gunState !== gunState) { hud.last.gunState = gunState; el.gunRounds.className = gunState; }
+    const d = fleetDistance(world);
+    const brg = Math.atan2(c.fleet.x - ship.x, c.fleet.y - ship.y);
+    set(hud, 'ordInfo', el.ordersInfo, c.over ? '' : `${(d / NM).toFixed(d < 10 * NM ? 1 : 0)} NM · ${fmtBearing(brg)}`);
   }
   if (armed) {
     set(hud, 'mag', el.mag, String(c.magazine));
@@ -225,18 +276,24 @@ export function updateHud(hud, world, cam, fc) {
       el.hull.className = 'pips' + (ship.hull <= 1 ? ' critical' : ship.hull < ship.maxHull ? ' hurt' : '');
     }
   }
-  // Banner: how many are coming and how long until the first arrives.
-  let seen = 0, nearest = Infinity, soonest = Infinity;
+  // Banner: what is coming and how long until the first arrives.
+  let air = 0, boats = 0, nearest = Infinity, soonest = Infinity, nearBoat = Infinity;
   for (const t of c.threats) {
     if (!t.detected) continue;
-    seen++;
-    nearest = Math.min(nearest, realDist(t.x, t.y, ship.x, ship.y));
-    soonest = Math.min(soonest, timeToImpact(world, t));
+    const d = realDist(t.x, t.y, ship.x, ship.y);
+    if (t.kind === 'surface') { boats++; nearBoat = Math.min(nearBoat, d); }
+    else { air++; nearest = Math.min(nearest, d); soonest = Math.min(soonest, timeToImpact(world, t)); }
   }
+  const seen = air + boats;
   if (hud.last.seen !== (seen > 0)) { hud.last.seen = seen > 0; el.threat.hidden = !seen; }
   if (seen) {
-    set(hud, 'thHead', el.threatHead, seen === 1 ? 'MISSILE INBOUND' : `${seen} MISSILES INBOUND`);
     const m = Math.floor(soonest / 60), r = Math.floor(soonest % 60);
-    set(hud, 'thInfo', el.threatInfo, `${(nearest / NM).toFixed(0)} NM · IMPACT ${m}:${r < 10 ? '0' : ''}${r}`);
+    const missiles = air === 1 ? 'MISSILE' : `${air} MISSILES`, craft = boats === 1 ? 'BOAT' : `${boats} BOATS`;
+    const surfaceOnly = !air;
+    if (hud.last.surfaceOnly !== surfaceOnly) { hud.last.surfaceOnly = surfaceOnly; el.threat.classList.toggle('surface', surfaceOnly); }
+    set(hud, 'thHead', el.threatHead, air && boats ? `${missiles} · ${craft}` : air ? `${missiles} INBOUND` : `${craft} CLOSING`);
+    set(hud, 'thInfo', el.threatInfo, air
+      ? `${(nearest / NM).toFixed(0)} NM · IMPACT ${m}:${r < 10 ? '0' : ''}${r}`
+      : `NEAREST ${(nearBoat / NM).toFixed(1)} NM · GUN ${Math.round(GUN.range / NM)} NM`);
   }
 }

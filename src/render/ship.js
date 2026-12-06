@@ -95,7 +95,7 @@ export function drawWake(ctx, cam, view, ship) {
   }
 }
 
-export function drawCourse(ctx, cam, ship, realTime) {
+export function drawCourse(ctx, cam, ship, realTime, fleet) {
   const wps = ship.waypoints;
   if (!wps.length) return;
   const start = worldToScreen(cam, ship.x, ship.y);
@@ -140,7 +140,9 @@ export function drawCourse(ctx, cam, ship, realTime) {
   const eta = ship.orderedSpeed > 0.1 ? dist / ship.orderedSpeed : Infinity;
   const label = `${fmtRangeNm(dist)}  ·  ${Number.isFinite(eta) ? fmtTravel(eta) : 'ENGINES STOPPED'}`;
   // Right next to the ship the name tag is already there: no second tag on top of it.
-  if (Math.hypot(e.x - start.x, e.y - start.y) > 120) drawTag(ctx, cam, e.x, e.y - 9, 22, label, C.ink);
+  // Bound for the fleet: its own marker carries the range.
+  const toFleet = fleet && Math.hypot(end.x - fleet.x, end.y - fleet.y) < fleet.r * 1.2;
+  if (!toFleet && Math.hypot(e.x - start.x, e.y - start.y) > 120) drawTag(ctx, cam, e.x, e.y - 9, 22, label, C.ink);
 }
 
 // A small label beside a point; flips to the left side near the screen edge.
@@ -156,7 +158,8 @@ function drawTag(ctx, cam, px, y, gap, text, colour) {
   ctx.fillText(text, x, y + 0.5);
 }
 
-export function drawShip(ctx, cam, ship, realTime) {
+// gunTrain: where the gun points, radians clockwise from the bow (undefined = fore and aft).
+export function drawShip(ctx, cam, ship, realTime, gunTrain) {
   const s = worldToScreen(cam, ship.x, ship.y);
   const trueLen = ARLEIGH_BURKE.lengthM / cam.mpp;                 // px at true scale
   const icon = trueLen < ICON_LEN;
@@ -228,7 +231,7 @@ export function drawShip(ctx, cam, ship, realTime) {
   if (mix > 0) {
     ctx.globalAlpha = mix * dim;
     ctx.scale(1 / cam.mpp, 1 / cam.mpp);
-    drawBurke(ctx, 1 / cam.mpp, { detail: Math.max(0, Math.min(1, (trueLen - 50) / 330)) });
+    drawBurke(ctx, 1 / cam.mpp, { detail: Math.max(0, Math.min(1, (trueLen - 50) / 330)), gunBearing: gunTrain });
   }
   ctx.restore();
 

@@ -43,7 +43,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
   background: linear-gradient(to bottom, rgba(5, 12, 21, 0.9), rgba(3, 8, 14, 0.97));
   border-top: 1px solid var(--line);
 }
-.cell { padding: 10px 22px 0; border-right: 1px solid rgba(127, 216, 255, 0.1); min-width: 0; }
+.cell { padding: 10px 22px 0; border-right: 1px solid rgba(127, 216, 255, 0.1); min-width: 0; flex: none; }
 .grow { flex: 1; }
 .cell label { display: block; font: 500 12px var(--mono); letter-spacing: 0.16em; color: var(--dim); white-space: nowrap; }
 .cell label span { color: var(--ink); margin-left: 10px; letter-spacing: 0.06em; }
@@ -128,6 +128,29 @@ body.combat #follow, body.ended #follow { display: none; }
 #fireBtn { margin-left: 10px; align-self: center; min-width: 74px !important; letter-spacing: 0.16em; font-weight: 600 !important; color: #7f97a8 !important; }
 #fireBtn.ready { background: rgba(255, 107, 87, 0.28) !important; border-color: #ff6b57 !important; color: #fff !important; box-shadow: 0 0 14px rgba(255, 107, 87, 0.35); }
 #bar button.held { opacity: 0.32; }
+/* Weapon tiles: the one in hand is lit. */
+#cellWeapon .row { align-items: center; gap: 6px; }
+#bar button.wpn { display: inline-flex; align-items: baseline; gap: 8px; height: 34px; padding: 0 10px; color: #8fa9bb; }
+#bar button.wpn b { font: 600 13px var(--sans); letter-spacing: 0.14em; }
+#bar button.wpn span { font: 500 15px var(--mono); color: #b9d2e3; min-width: 2ch; text-align: right; }
+#bar button.wpn.on { background: rgba(255, 255, 255, 0.12); border-color: #fff; color: #fff; box-shadow: 0 0 10px rgba(255, 255, 255, 0.18); }
+#bar button.wpn.on span { color: #fff; }
+#bar button.wpn.fresh { animation: fresh 1.2s ease-out 3; }
+@keyframes fresh { 0% { box-shadow: 0 0 0 0 rgba(255, 206, 138, 0.9); border-color: #ffce8a; } 100% { box-shadow: 0 0 0 12px rgba(255, 206, 138, 0); } }
+#bar button.wpn span.low { color: #ffb347; } #bar button.wpn span.out { color: #ff6b57; }
+#wpnKey { border: 1px solid var(--line); border-radius: 3px; padding: 0 5px; font-size: 10px; color: var(--dim) !important; letter-spacing: 0.1em !important; }
+#cellWeapon #locks { margin-left: 8px; }
+/* Standing orders, under the title. */
+#orders {
+  position: absolute; top: 62px; left: 22px; display: flex; align-items: baseline; gap: 10px; white-space: nowrap;
+  background: var(--panel); border: 1px solid var(--line); border-left: 3px solid var(--own); border-radius: 3px;
+  padding: 6px 12px; animation: rise 0.35s ease-out;
+}
+#orders b { font: 600 12px var(--sans); letter-spacing: 0.2em; color: var(--own); }
+#orders span { font: 500 13px var(--mono); letter-spacing: 0.06em; color: var(--ink); }
+#orders #ordersInfo { color: var(--dim); }
+body.ended #orders { display: none; }
+#threat.surface { background: rgba(40, 22, 6, 0.9); }
 #muteBtn { align-self: center; margin-left: 10px; width: 36px; height: 36px !important; border-radius: 50% !important; padding: 0 !important; }
 .spk { display: inline-block; width: 0; height: 0; border: 6px solid transparent; border-right-color: currentColor; border-left-width: 0; position: relative; left: -3px; vertical-align: -1px; }
 .spk::before { content: ""; position: absolute; left: -4px; top: -3px; width: 4px; height: 6px; background: currentColor; }
@@ -142,6 +165,25 @@ body.combat #follow, body.ended #follow { display: none; }
 #endStats { display: grid; grid-template-columns: 1fr auto; gap: 8px 20px; margin-bottom: 26px; font-size: 17px; color: #cfe3f2; }
 #endStats dd { font: 500 17px var(--mono); color: #fff; text-align: right; }
 
+/* Mid-size windows: the bar sheds words before anything overlaps. */
+@media (max-width: 1400px) {
+  .cell { padding: 10px 14px 0; }
+  .ordWord, #wpnKey { display: none; }
+  .orders { margin-left: 8px; }
+  #fireBtn { margin-left: 6px; }
+  /* The orders chip has the top-left corner: hints sit under it, not through it. */
+  body.fallback #hint, body.fallback #hint.alert { top: 104px; }
+}
+@media (max-width: 1080px) {
+  #cellHdg { display: none; }
+  .cell { padding: 10px 12px 0; }
+  #muteBtn { margin-left: 6px; }
+}
+@media (max-width: 980px) {
+  #muteBtn, #helpBtn, .cell small { display: none; }
+  #hull i { width: 14px; }
+  .cell { padding: 10px 10px 0; }
+}
 @media (max-width: 900px) {
   #cellHdg { display: none; }
   .cell { padding: 10px 14px 0; }
@@ -149,8 +191,8 @@ body.combat #follow, body.ended #follow { display: none; }
   #hint { white-space: normal; text-align: center; width: max-content; max-width: calc(100vw - 24px); top: 62px; font-size: 15px; }
   #toast { white-space: normal; text-align: center; max-width: calc(100vw - 24px); width: max-content; }
 }
-@media (max-width: 620px) {
-  .cell { padding: 10px 9px 0; flex: 1; }
+@media (max-width: 900px) {
+  .cell { padding: 10px 9px 0; flex: 1 1 auto; }
   .cell small, .ordWord { display: none; }
   .cell output { font-size: 22px; }
   .orders { margin-left: 6px; gap: 4px; }
@@ -159,10 +201,29 @@ body.combat #follow, body.ended #follow { display: none; }
   #timeBtns { gap: 3px !important; }
   #helpBtn, #muteBtn { display: none; }
   #cellHull label { letter-spacing: 0.08em; }
-  #fireBtn { min-width: 54px !important; margin-left: 6px; letter-spacing: 0.08em; }
+  #fireBtn { min-width: 46px !important; margin-left: 4px; letter-spacing: 0.06em; padding: 0 6px !important; }
+  #bar button.wpn { padding: 0 6px; gap: 5px; } #bar button.wpn b { letter-spacing: 0.06em; font-size: 12px; } #bar button.wpn span { font-size: 13px; }
+  #wpnKey { display: none; } #cellWeapon #locks { margin-left: 3px; } #cellWeapon .row { gap: 4px; }
+  #orders { top: 8px; left: 8px; padding: 4px 8px; gap: 6px; } #orders b { display: none; } #orders span { font-size: 11px; }
+  body.combat #orders, body.fallback #brand { display: none; }
+  body.fallback #hint, body.fallback #hint.alert { top: 52px; }
+  /* In a fight the bar is two rows: weapons and hull on top, speed and time under them. */
+  body.combat #bar { display: grid; grid-template-columns: auto 1fr auto; height: auto; padding-bottom: 6px; }
+  body.combat .cell { padding: 6px 9px 0; }
+  body.combat .cell label { display: none; }
+  body.combat #cellWeapon { grid-area: 1 / 1 / 2 / 4; border-right: 0; } body.combat #cellHull { grid-area: 2 / 2; }
+  body.combat #cellSpeed { grid-area: 2 / 1; } body.combat #cellTime { grid-area: 2 / 3; border-right: 0; }
+  body.combat #cellHull .row { justify-content: center; }
+  body.combat #bar button.wpn { flex: none; padding: 0 12px; } body.combat #bar button.wpn b { font-size: 14px; } body.combat #bar button.wpn span { font-size: 15px; }
+  body.combat #cellWeapon .row { height: 50px; }
+  body.combat #bar button.wpn, body.combat #fireBtn { height: 44px; }
+  body.combat #fireBtn { min-width: 64px !important; margin-left: auto; }
+  body.combat #cellWeapon .row { gap: 6px; }
+  body.combat #toast { bottom: 132px; }
+  body.combat #cellTime label { display: none; }
   .pips { gap: 3px; } .pips i { width: 9px; } #hull i { width: 12px; }
   /* Narrow screens: the fight takes over the bar while missiles are inbound. */
-  body.combat #cellSpeed, body.combat #timeBtns .held, body.combat #brand { display: none; }
+  body.combat #timeBtns .held, body.combat #brand { display: none; }
   body:not(.combat) #cellWeapon, body:not(.combat) #cellHull { display: none; }
   .grow { display: none; }
   #threat { max-width: calc(100vw - 16px); gap: 8px; padding: 6px 10px; } #threat b { font-size: 13px; letter-spacing: 0.1em; } #threat span { font-size: 11px; }

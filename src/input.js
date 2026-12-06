@@ -110,6 +110,8 @@ export function attachInput(canvas, cam, actions) {
       case ' ': actions.fire(); break;
       case 'c': actions.clearLocks(); break;
       case 'm': actions.toggleMute(); break;
+      case 'Tab': case 'q': e.preventDefault(); actions.cycleWeapon(); break;
+      case 'n': actions.skipAhead(); break;
       default: return;
     }
     e.preventDefault();
