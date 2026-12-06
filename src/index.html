@@ -2,17 +2,90 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' ws: http://localhost:*">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob:; connect-src 'self' ws: http://localhost:*">
 <title>Fleet Command</title>
 <link rel="icon" href="data:,">
-<link rel="stylesheet" href="./style.css">
 </head>
 <body>
-<canvas id="view"></canvas>
+<canvas id="view" aria-label="Region map"></canvas>
+
 <div id="hud">
-  <div id="title">FLEET COMMAND <span>ENGINE 0.20 · FOUNDATION</span></div>
-  <div id="stats"></div>
+  <header id="brand">
+    <b>FLEET COMMAND</b>
+    <span id="brandSub">ZAFIR STRAIT · PATROL</span>
+  </header>
+
+  <div id="hint" hidden></div>
+  <div id="toast" role="status" aria-live="polite" hidden></div>
+  <div id="follow" hidden>FOLLOWING SHIP · F</div>
+
+  <aside id="help" hidden>
+    <h2>Controls</h2>
+    <dl>
+      <dt>Right-click</dt><dd>Set course. The ship sails around land.</dd>
+      <dt>Shift + right-click</dt><dd>Add a leg to the course</dd>
+      <dt>Scroll</dt><dd>Zoom in and out</dd>
+      <dt>Drag</dt><dd>Move the map</dd>
+      <dt>W / S</dt><dd>Speed up / slow down 5 kts</dd>
+      <dt>X</dt><dd>All stop</dd>
+      <dt>1 2 3 4</dt><dd>Time ×1, ×5, ×20, ×60</dd>
+      <dt>P</dt><dd>Pause</dd>
+      <dt>F</dt><dd>Follow the ship</dd>
+      <dt>Home</dt><dd>Whole region</dd>
+      <dt>H</dt><dd>Show or hide this list</dd>
+    </dl>
+  </aside>
+
+  <footer id="bar">
+    <div class="cell" id="cellSpeed">
+      <label>SPEED</label>
+      <div class="row">
+        <output id="spd">0</output><small>KTS</small>
+        <span class="orders">
+          <button id="slower" title="Slow down 5 kts (S)" aria-label="Slow down">−</button>
+          <span class="ord"><span class="ordWord">ORDERED </span><b id="ord">20</b></span>
+          <button id="faster" title="Speed up 5 kts (W)" aria-label="Speed up">+</button>
+        </span>
+      </div>
+    </div>
+    <div class="cell" id="cellHdg">
+      <label>HEADING</label>
+      <div class="row"><output id="hdg">060°</output></div>
+    </div>
+    <div class="cell" id="cellTime">
+      <label>TIME <span id="clock">05:40:00</span></label>
+      <div class="row" id="timeBtns">
+        <button id="pauseBtn" title="Pause (P)" aria-label="Pause"><i class="pauseIcon"></i></button>
+        <button data-ts="1" title="Key 1">×1</button>
+        <button data-ts="5" title="Key 2">×5</button>
+        <button data-ts="20" title="Key 3">×20</button>
+        <button data-ts="60" title="Key 4">×60</button>
+      </div>
+    </div>
+    <div class="cell grow" id="cellCursor">
+      <label>CURSOR</label>
+      <div class="row"><output id="cur">—</output></div>
+    </div>
+    <button id="helpBtn" title="Controls (H)" aria-label="Controls">?</button>
+  </footer>
+
+  <section id="start" role="dialog" aria-modal="true" aria-labelledby="startTitle">
+    <div class="card">
+      <p class="kicker">ZAFIR STRAIT · 05:40</p>
+      <h1 id="startTitle">FLEET COMMAND</h1>
+      <p class="lead">You command <b>DDG-144</b>, a destroyer on patrol in the strait.</p>
+      <ul>
+        <li><kbd>Right-click</kbd><span>the water to set a course</span></li>
+        <li><kbd>Scroll</kbd><span>to zoom from the whole region down to the ship</span></li>
+        <li><kbd>Drag</kbd><span>to move the map</span></li>
+      </ul>
+      <button id="startBtn">Take command</button>
+      <p class="ver" id="ver"></p>
+    </div>
+  </section>
 </div>
+
 <script type="module" src="./main.js"></script>
 </body>
 </html>

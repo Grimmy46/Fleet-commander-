@@ -2,11 +2,13 @@
 //  ELECTRON ENTRY — opens the game window
 //
 //  Three ways to run:
-//    npm start          new engine, live Vite dev server with hot reload
-//    npm run preview    new engine, built files (same as the installer)
+//    npm start          the 0.30 rebuild (2D region map), live Vite
+//                       dev server with hot reload
+//    npm run preview    the 0.30 rebuild from built files (same as
+//                       the installer)
 //    npm run legacy     the old 0.14 canvas game (game.html + js/)
 //
-//  The installed app always runs the built new engine. Start it
+//  The installed app always runs the built 0.30 game. Start it
 //  with --legacy to get the 0.14 game.
 // ═══════════════════════════════════════════════════════════════
 const { app, BrowserWindow, screen } = require('electron');

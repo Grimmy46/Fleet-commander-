@@ -1,6 +1,6 @@
 {
   "name": "hormuz-fleet-command",
-  "version": "0.20.0",
+  "version": "0.30.0",
   "description": "Hormuz - Fleet Command",
   "main": "electron/main.js",
   "scripts": {
@@ -11,12 +11,14 @@
     "build": "vite build && electron-builder --win --x64",
     "build-portable": "vite build && electron-builder --win portable --x64",
     "build-folder": "vite build && electron-builder --win dir --x64",
-    "test": "node tests/gameloop.test.mjs && node tests/smoke-test.js && node tests/engine-smoke-test.js"
+    "test": "node tests/sim.test.mjs && node tests/smoke-test.js && node tests/game-smoke-test.js",
+    "test:sim": "node tests/sim.test.mjs"
   },
   "devDependencies": {
+    "@fontsource/ibm-plex-mono": "^5.3.0",
+    "@fontsource/ibm-plex-sans-condensed": "^5.3.0",
     "electron": "^44.7.2",
     "electron-builder": "^26.15.3",
-    "three": "^0.186.1",
     "vite": "^8.3.4"
   },
   "build": {
