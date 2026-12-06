@@ -1,6 +1,9 @@
 // Mouse, keyboard and touch. Turns raw input into camera moves and orders.
 import { zoomAt, panBy, screenToWorld } from './render/camera.js';
 
+// On a Mac, Control + click is a right-click.
+const IS_MAC = typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform || navigator.userAgent || '');
+
 const DRAG_PX = 5;
 
 export function attachInput(canvas, cam, actions) {
@@ -19,7 +22,8 @@ export function attachInput(canvas, cam, actions) {
     if (!actions.canPlay()) return;
     const p = pos(e);
     const unit = e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 400 : 1;
-    const d = Math.max(-600, Math.min(600, e.deltaY * unit));
+    // A trackpad pinch arrives as a wheel event with ctrlKey set and small deltas.
+    const d = Math.max(-600, Math.min(600, e.deltaY * unit * (e.ctrlKey ? 6 : 1)));
     zoomAt(cam, Math.exp(d * 0.0016), p.x, p.y);
     actions.onZoom();
   }, { passive: false });
@@ -27,7 +31,7 @@ export function attachInput(canvas, cam, actions) {
   canvas.addEventListener('pointerdown', (e) => {
     if (!actions.canPlay()) return;
     const p = pos(e);
-    pointers.set(e.pointerId, { ...p, startX: p.x, startY: p.y, button: e.button, type: e.pointerType, moved: false, shift: e.shiftKey });
+    pointers.set(e.pointerId, { ...p, startX: p.x, startY: p.y, button: IS_MAC && e.button === 0 && e.ctrlKey ? 2 : e.button, type: e.pointerType, moved: false, shift: e.shiftKey });
     try { canvas.setPointerCapture(e.pointerId); } catch { /* synthetic events have no capture */ }
     if (pointers.size === 2) {
       const [a, b] = [...pointers.values()];
