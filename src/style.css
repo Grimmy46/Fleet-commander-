@@ -117,7 +117,8 @@ body.playing #brand b { font-size: 15px; }
   .cell small, .ordWord { display: none; }
   .cell output { font-size: 22px; }
   .orders { margin-left: 6px; gap: 4px; }
-  #bar button { min-width: 32px; padding: 0 6px; }
+  #bar button { min-width: 30px; padding: 0 5px; }
+  #timeBtns button { min-width: 28px; padding: 0 4px; }
   #timeBtns { gap: 3px !important; }
   #helpBtn { display: none; }
   #cellTime { border-right: 0; }

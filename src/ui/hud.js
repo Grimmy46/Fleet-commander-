@@ -129,7 +129,7 @@ export function updateHud(hud, world, cam) {
     const ll = xy2ll(x, y);
     const dx = x - ship.x, dy = y - ship.y;
     const range = Math.hypot(dx, dy) / mapScaleAtY((y + ship.y) / 2);
-    cur = `${fmtLat(ll.lat)} ${fmtLon(ll.lon)}   ${fmtBearing(Math.atan2(dx, dy))}  ${fmtRangeNm(range)}`;
+    cur = `${fmtLat(ll.lat)} ${fmtLon(ll.lon)}  ·  BRG ${fmtBearing(Math.atan2(dx, dy))}  ·  ${fmtRangeNm(range)}`;
   }
   set(hud, 'cur', el.cur, cur);
 }

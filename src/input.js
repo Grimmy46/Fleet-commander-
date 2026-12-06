@@ -95,7 +95,7 @@ export function attachInput(canvas, cam, actions) {
       case '1': actions.setTimeScale(1); break;
       case '2': actions.setTimeScale(5); break;
       case '3': actions.setTimeScale(20); break;
-      case '4': actions.setTimeScale(60); break;
+      case '4': actions.setTimeScale(120); break;
       case 'p': actions.togglePause(); break;
       case 'f': actions.toggleFollow(); break;
       case 'h': case '?': actions.toggleHelp(); break;

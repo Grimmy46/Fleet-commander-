@@ -9,7 +9,7 @@ import { ll2xy, isLandXY, inPlayable } from './geo.js';
 import { findRoute } from './nav.js';
 
 export const STEP = 1 / 30;
-export const TIME_SCALES = [1, 5, 20, 60];
+export const TIME_SCALES = [1, 5, 20, 120];
 export const START = { lat: 26.05, lon: 55.75, headingDeg: 60 };
 
 export function createWorld({ seed = 144 } = {}) {
