@@ -17,8 +17,8 @@ const COMBAT_HINTS = TOUCH ? {
   more: 'A miss means it is still coming. Lock it and fire again.',
   orders: '<b>New orders: rejoin the fleet.</b> <kbd>Tap</kbd> near the FLEET marker to set course.',
   boats: '<b>Attack boats.</b> Missiles cannot hit them. Tap <kbd>GUN</kbd>, then tap the boats.',
-  gunfire: 'Locked. Shells miss at long range: let the <b>hit chance</b> climb, then press <kbd>FIRE</kbd>.',
-  again: 'Locks stay on: <kbd>FIRE</kbd> again for another burst. The gun has 240 rounds, so make them count.',
+  gunfire: 'Locked. The closer the boat, the higher the <b>hit chance</b>. Press <kbd>FIRE</kbd> for a three-round burst.',
+  again: 'The dots under a boat are rounds on the way. If it survives the splash, press <kbd>FIRE</kbd> again: the lock stays on.',
   masked: '<b>The gun cannot fire dead astern.</b> Turn the ship a little to bring it to bear.',
   both: '<b>Missiles and boats.</b> <kbd>SM-2</kbd> for missiles, <kbd>GUN</kbd> for boats.'
 } : {
@@ -27,8 +27,8 @@ const COMBAT_HINTS = TOUCH ? {
   more: 'A miss means it is still coming. Lock it and fire again.',
   orders: '<b>New orders: rejoin the fleet.</b> <kbd>Right-click</kbd> near the FLEET marker to set course.',
   boats: '<b>Attack boats.</b> Missiles cannot hit them. Press <kbd>Tab</kbd> for the gun, then lock the boats.',
-  gunfire: 'Locked. Shells miss at long range: let the <b>hit chance</b> climb, then press <kbd>Space</kbd>.',
-  again: 'Locks stay on: <kbd>Space</kbd> again for another burst. The gun has 240 rounds, so make them count.',
+  gunfire: 'Locked. The closer the boat, the higher the <b>hit chance</b>. Press <kbd>Space</kbd> for a three-round burst.',
+  again: 'The dots under a boat are rounds on the way. If it survives the splash, press <kbd>Space</kbd> again: the lock stays on.',
   masked: '<b>The gun cannot fire dead astern.</b> Turn the ship a little to bring it to bear.',
   both: '<b>Missiles and boats.</b> <kbd>Tab</kbd> switches: SM-2 for missiles, gun for boats.'
 };

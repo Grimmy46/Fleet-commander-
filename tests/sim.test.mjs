@@ -1102,8 +1102,9 @@ test('gun: one order is a burst of 3 rounds, 1.5 s apart; re-ordering tops up, n
   const b = addBoat(w, { brgDeg: 60, range: 20000 });      // far: low hit chance, long flight
   assert.equal(orderFire(w, [b.id], 'gun'), 1);
   assert.equal(shellsOn(w.combat, b.id), GUN.burst);
-  assert.equal(orderFire(w, [b.id], 'gun'), 1);
-  assert.equal(orderFire(w, [b.id, b.id], 'gun'), 2);
+  assert.equal(orderFire(w, [b.id], 'gun'), 0, 'a full burst is already on the way');
+  assert.equal(orderFire(w, [b.id, b.id], 'gun'), 0);
+  assert.ok(w.events.some((e) => e.type === 'onTheWay' && e.targetId === b.id), 'the refusal says why');
   assert.equal(shellsOn(w.combat, b.id), GUN.burst, 'still one burst after re-ordering');
   assert.equal(w.combat.gunQueue.length, 1);
   const r = runUntil(w, 10, null);
@@ -1118,10 +1119,13 @@ test('gun: one order is a burst of 3 rounds, 1.5 s apart; re-ordering tops up, n
   orderFire(v, [c.id], 'gun');
   runUntil(v, 0.1, null);                                   // first round away
   assert.equal(v.combat.gunQueue[0].rounds, GUN.burst - 1);
-  orderFire(v, [c.id], 'gun');
-  assert.equal(v.combat.gunQueue[0].rounds, GUN.burst, 'topped up to one burst');
-  orderFire(v, [c.id], 'gun');
-  assert.equal(v.combat.gunQueue[0].rounds, GUN.burst, 'not stacked');
+  // One round in the air and two waiting: firing again adds nothing, in the queue or in the air.
+  assert.equal(orderFire(v, [c.id], 'gun'), 0);
+  assert.equal(shellsOn(v.combat, c.id), GUN.burst, 'never more than one burst on the way to a boat');
+  runUntil(v, 4, null);                                     // the whole burst is in the air, none has landed (20 km)
+  assert.equal(v.combat.shells.length, GUN.burst);
+  assert.equal(orderFire(v, [c.id], 'gun'), 0, 'no new rounds while the burst is still flying');
+  assert.equal(v.combat.gunRounds, GUN.rounds - GUN.burst);
 });
 
 test('gun: rounds count down and gunEmpty at 0', () => {
@@ -1177,7 +1181,7 @@ test('gun: masked astern and out of range refuse with the right event', () => {
 });
 
 test('gun: hit chance falls with range and the measured rate matches gunHitChance', () => {
-  assert.equal(gunHitChance(0), GUN.pNear);
+  assert.ok(Math.abs(gunHitChance(0) - GUN.pNear) < 1e-12);
   assert.ok(Math.abs(gunHitChance(GUN.range) - GUN.pFar) < 1e-12);
   let prev = Infinity;
   for (let r = 0; r <= GUN.range; r += 500) { const p = gunHitChance(r); assert.ok(p <= prev && p > 0 && p < 1); prev = p; }

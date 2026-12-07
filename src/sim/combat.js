@@ -34,14 +34,14 @@ export const SM2 = {
 export const GUN = {
   name: '5-INCH',
   range: 24000,         // m (13 NM)
-  shellSpeed: 800,      // m/s
+  shellSpeed: 1200,     // m/s: quicker than the real round, so a burst shows its result sooner
   interval: 1.5,        // s between rounds
   burst: 3,             // rounds per fire order, per target
   rounds: 240,          // ready-service rounds carried
   blindArc: 25 * D2R,   // each side of dead astern the superstructure masks the gun
-  pNear: 0.48,          // chance one round hits a boat alongside
-  pFar: 0.05,           // the same at maximum range
-  falloff: 1.6          // how quickly the chance drops with range
+  pNear: 0.85,          // chance one round hits a boat alongside
+  pFar: 0.20,           // the same at maximum range
+  falloff: 1.2          // how quickly the chance drops with range
 };
 
 export const RADAR_RANGE = 55000;     // m, where inbound missiles are first seen
@@ -300,9 +300,14 @@ export function orderFire(world, targetIds, weapon = 'sm2') {
       if (c.gunRounds - queued <= 0) { push(world, 'gunEmpty', {}); break; }
       const bears = gunBears(world, t);
       if (bears !== 'ok') { push(world, bears === 'masked' ? 'masked' : 'outOfRange', { targetId: id, track: t.track }); continue; }
-      const rounds = Math.min(GUN.burst, c.gunRounds - queued);
+      // One burst at a boat at a time: a new order only tops up to GUN.burst
+      // rounds on the way, so firing again before they land wastes nothing.
       const q = c.gunQueue.find((e) => e.id === id);
-      if (q) q.rounds = Math.max(q.rounds, rounds); else c.gunQueue.push({ id, rounds });
+      const waiting = q ? q.rounds : 0;
+      const want = GUN.burst - (shellsOn(c, id) - waiting);
+      if (want <= waiting) { push(world, 'onTheWay', { targetId: id, track: t.track }); continue; }
+      const rounds = Math.min(want, c.gunRounds - queued + waiting);
+      if (q) q.rounds = rounds; else c.gunQueue.push({ id, rounds });
       n++;
       continue;
     }

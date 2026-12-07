@@ -437,7 +437,7 @@ export function drawCombat(ctx, cam, world, fc, view, realTime, topInset = 0, bo
           // Dim while a round is a long shot, bright once it is worth firing.
           const pc = Math.round(gunHitChance(range) * 100);
           line += ` · ${pc}% HIT`;
-          if (pc >= 18) ctx.fillStyle = '#ffffff';
+          if (pc >= 40) ctx.fillStyle = '#ffffff';
           else if (!close) ctx.fillStyle = `rgba(${HOSTILE_RGB}, 0.6)`;
         }
         else { line += bears === 'masked' ? ' · MASKED' : ' · FAR'; ctx.fillStyle = 'rgba(255, 170, 150, 0.75)'; }

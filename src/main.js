@@ -40,7 +40,7 @@ let underCursor = 0;         // id of the missile or boat the mouse is on
 let weapon = 'sm2';          // weapon in hand: 'sm2' (missiles) or 'gun' (boats)
 const heldLocks = { sm2: [], gun: [] };   // locks waiting on the weapon not in hand
 let gunTrain;                // where the gun points, radians from the bow (undefined = fore and aft)
-let lastGun = -99, lastSplash = -99, lastMasked = -99;
+let lastGun = -99, lastSplash = -99, lastMasked = -99, lastOnWay = -99;
 let overAt = 0;              // real time the fight ended
 let fitKey = '';             // wave and kind the camera last zoomed out for
 const TOP_INSET = 100;       // px under the top edge taken by the alert banner and hint
@@ -308,6 +308,12 @@ function handleEvents() {
           lastMasked = realTime;
           audio.play('gunMasked');
           toast(hud, `OUT OF GUN RANGE · ${Math.round(GUN.range / 1852)} NM`, true, 2);
+        }
+        break;
+      case 'onTheWay':
+        if (realTime - lastOnWay > 1.5) {
+          lastOnWay = realTime;
+          toast(hud, 'ROUNDS ON THE WAY · WAIT FOR THE SPLASH', false, 1.8);
         }
         break;
       case 'gunEmpty':
