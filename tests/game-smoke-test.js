@@ -41,7 +41,7 @@ const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/cs
   '.png': 'image/png', '.jpg': 'image/jpeg', '.mp3': 'audio/mpeg', '.ogg': 'audio/ogg',
   '.json': 'application/json', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.woff': 'font/woff',
   '.wav': 'audio/wav' };
-const EXPECT_VERSION = '0.32.1';
+const EXPECT_VERSION = '0.32.2';
 // Distinct .wav files named in the sound table.
 const EXPECT_SOUND_FILES = new Set(fs.readFileSync(path.resolve(__dirname, '..', 'src', 'audio', 'sounds.js'), 'utf8')
   .match(/[a-z0-9-]+\.wav/g)).size;
