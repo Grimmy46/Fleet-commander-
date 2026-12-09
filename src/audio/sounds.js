@@ -23,5 +23,12 @@ export const SOUNDS = {
   order: { files: f('order-1.wav', 'order-2.wav'), bus: 'ui', gainDb: -9.9, pitchVarSemis: 0.2, gainVarDb: 0.5, maxVoices: 2, cooldownMs: 80, loop: false },
   refused: { files: f('refused.wav'), bus: 'ui', gainDb: -7.5, pitchVarSemis: 0, gainVarDb: 0, maxVoices: 1, cooldownMs: 150, loop: false },
   timeChange: { files: f('time-change.wav'), bus: 'ui', gainDb: -9.4, pitchVarSemis: 0.3, gainVarDb: 0.5, maxVoices: 2, cooldownMs: 30, loop: false },
+  gunFire: { files: f('gun-fire-1.wav', 'gun-fire-2.wav', 'gun-fire-3.wav', 'gun-fire-4.wav'), bus: 'sfx', gainDb: -5.0, pitchVarSemis: 0.5, gainVarDb: 1.5, maxVoices: 4, cooldownMs: 70, loop: false },
+  shellSplash: { files: f('shell-splash-1.wav', 'shell-splash-2.wav', 'shell-splash-3.wav'), bus: 'sfx', gainDb: -10.8, pitchVarSemis: 1.0, gainVarDb: 2, maxVoices: 3, cooldownMs: 40, loop: false },
+  boatKill: { files: f('boat-kill-1.wav', 'boat-kill-2.wav', 'boat-kill-3.wav'), bus: 'sfx', gainDb: -6.0, pitchVarSemis: 0.8, gainVarDb: 1.5, maxVoices: 3, cooldownMs: 50, loop: false },
+  alertSurface: { files: f('alert-surface.wav'), bus: 'alert', gainDb: -9.0, pitchVarSemis: 0, gainVarDb: 0, maxVoices: 1, cooldownMs: 1500, loop: false },
+  weaponSwitch: { files: f('weapon-switch-1.wav', 'weapon-switch-2.wav'), bus: 'ui', gainDb: -6.9, pitchVarSemis: 0.3, gainVarDb: 1, maxVoices: 1, cooldownMs: 80, loop: false },
+  gunMasked: { files: f('gun-masked.wav'), bus: 'ui', gainDb: -11.1, pitchVarSemis: 0, gainVarDb: 0, maxVoices: 1, cooldownMs: 250, loop: false },
+  newOrders: { files: f('new-orders.wav'), bus: 'alert', gainDb: -9.0, pitchVarSemis: 0, gainVarDb: 0, maxVoices: 1, cooldownMs: 2000, loop: false },
   ambBridge: { files: f('amb-bridge.wav'), bus: 'amb', gainDb: -10.0, pitchVarSemis: 0, gainVarDb: 0, maxVoices: 1, cooldownMs: 0, loop: true },
 };

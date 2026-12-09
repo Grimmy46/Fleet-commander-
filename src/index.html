@@ -19,6 +19,7 @@
   <div id="hint" hidden></div>
   <div id="toast" role="status" aria-live="polite" hidden></div>
   <div id="follow" hidden>FOLLOWING SHIP · F</div>
+  <div id="orders" hidden><b>ORDERS</b><span id="ordersText">REJOIN THE FLEET</span><span id="ordersInfo"></span></div>
   <div id="threat" role="status" aria-live="assertive" hidden><b id="threatHead">MISSILES INBOUND</b><span id="threatInfo"></span></div>
 
   <aside id="help" hidden>
@@ -34,10 +35,12 @@
       <dt>P</dt><dd>Pause</dd>
       <dt>F</dt><dd>Follow the ship</dd>
       <dt>Home</dt><dd>Whole region</dd>
-      <dt>Hold cursor on a missile</dt><dd>Lock it (up to 4)</dd>
+      <dt>Hold cursor on a target</dt><dd>Lock it (up to 4)</dd>
       <dt>Space</dt><dd>Fire at everything locked</dd>
+      <dt>Tab</dt><dd>Switch weapon: SM-2 for missiles, gun for boats</dd>
       <dt>C</dt><dd>Clear the locks</dd>
       <dt>M</dt><dd>Sound on or off</dd>
+      <dt>N</dt><dd>Skip to the boat attack (for testing)</dd>
       <dt>H</dt><dd>Show or hide this list</dd>
     </dl>
   </aside>
@@ -69,8 +72,10 @@
       </div>
     </div>
     <div class="cell" id="cellWeapon" hidden>
-      <label>SM-2 <span id="mag">32</span></label>
+      <label>WEAPON <span id="wpnKey" hidden>TAB</span></label>
       <div class="row">
+        <button class="wpn on" id="wpnSm2" data-w="sm2" title="SM-2 missiles: shoot down missiles (Tab)"><b>SM-2</b><span id="mag">32</span></button>
+        <button class="wpn" id="wpnGun" data-w="gun" title="5-inch gun: sink boats (Tab)" hidden><b>GUN</b><span id="gunRounds">240</span></button>
         <span id="locks" class="pips" aria-label="Locks"><i></i><i></i><i></i><i></i></span>
         <button id="fireBtn" title="Fire at everything locked (Space)">FIRE</button>
       </div>

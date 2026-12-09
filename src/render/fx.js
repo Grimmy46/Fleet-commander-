@@ -46,7 +46,8 @@ const RING_COL = [
   '#7fd8ff',   // 1 own cyan (launch)
   '#9aa9b8',   // 2 dull grey (miss)
   '#ff9a78',   // 3 hot red-orange (ship hit)
-  '#e9f4ff'    // 4 ink
+  '#e9f4ff',   // 4 ink
+  '#cfe6f7'    // 5 white water
 ];
 const BRACKET_COL = '#7fd8ff';
 
@@ -57,12 +58,16 @@ const SP_CYAN = 2;    // own-side deck flash
 const SP_SMOKE = 3;   // soft grey-blue disc
 const SP_DULL = 4;    // dim orange-grey (miss)
 const SP_EMBER = 5;   // small hot dot
+const SP_FOAM = 6;    // white water
 
 // Particle kinds
 const K_SPARK = 0;
 const K_SMOKE = 1;
 const K_EMBER = 2;
 const K_DEBRIS = 3;
+const K_FOAM = 4;     // white water, drawn like smoke
+const K_DROP = 5;     // spray droplet, drawn like debris
+const FOAM_COL = '#d6ecff';
 
 // Flash shapes
 const F_GLOW = 0;
@@ -113,7 +118,7 @@ const newParticle = () => ({
   age: 0, life: 1, size: 1, grow: 0, alpha: 1, kind: 0
 });
 const newFlash = () => ({
-  ax: 0, ay: 0, age: 0, life: 1, delay: 0, r: 10, grow: 0.4, alpha: 1, sprite: 0, shape: 0
+  ax: 0, ay: 0, ox: 0, oy: 0, age: 0, life: 1, delay: 0, r: 10, grow: 0.4, alpha: 1, sprite: 0, shape: 0
 });
 const newRing = () => ({
   ax: 0, ay: 0, age: 0, life: 1, delay: 0, r0: 0, r1: 40, width: 1.25, alpha: 1, col: 0
@@ -142,6 +147,8 @@ export function createFx(opts = {}) {
     shakeT: 0,
     hitStop: 0,
     load: 0,                 // recent intercept load, thins out bursts
+    gunLoad: 0,              // same for gun rounds, splashes and boat kills
+    splashLoad: 0,
     edge: 0, edgeLife: 1,    // red screen-edge flash
     dark: 0, darkLife: 1,    // dark vignette pulse (ship lost)
     screenFlashTimes: [-99, -99, -99],
@@ -164,6 +171,7 @@ export function setFxOptions(fx, opts) {
 export function clearFx(fx) {
   fx.parts.n = fx.flashes.n = fx.rings.n = fx.brackets.n = fx.emitters.n = fx.delayed.n = 0;
   fx.trauma = 0; fx.hitStop = 0; fx.edge = 0; fx.dark = 0; fx.load = 0;
+  fx.gunLoad = 0; fx.splashLoad = 0;
   fx.shake.x = 0; fx.shake.y = 0;
 }
 
@@ -181,6 +189,9 @@ export function emitFx(fx, type, data) {
     case 'shipHit': return shipHit(fx, x, y);
     case 'shipLost': return shipLost(fx, x, y);
     case 'lockOn': return lockOn(fx, x, y);
+    case 'gunFire': return gunFire(fx, x, y, data?.heading ?? 0);
+    case 'splash': return splash(fx, x, y);
+    case 'boatKill': return boatKill(fx, x, y, data?.heading ?? 0);
     default: return undefined;
   }
 }
@@ -225,6 +236,8 @@ function flash(fx, x, y, r, life, sprite, alpha = 1, delay = 0, shape = F_GLOW, 
   const f = take(fx.flashes);
   f.ax = x; f.ay = y; f.r = r; f.life = life; f.age = 0; f.delay = delay;
   f.sprite = sprite; f.alpha = alpha; f.shape = shape; f.grow = grow;
+  f.ox = 0; f.oy = 0;
+  return f;
 }
 
 function ring(fx, x, y, r0, r1, life, col, width = 1.25, alpha = 1, delay = 0) {
@@ -398,6 +411,76 @@ function flashOff(fx, x, y, ox, oy, r, life, sprite, alpha) {
   particle(fx, K_EMBER, x, y, ox, oy, 0, 0, 0, life, r, 0, alpha * (sprite === SP_HOT ? 1 : 0.6));
 }
 
+// gunFire: Mk 45 muzzle flash along the firing bearing plus a small puff.
+// Cheap: about 6 particles, thinned when rounds come several per second.
+const GUN_TRAUMA_CAP = 0.04;
+function gunFire(fx, x, y, heading) {
+  const thin = 1 / (1 + 0.35 * fx.gunLoad);
+  fx.gunLoad += 1;
+  const sa = heading - Math.PI / 2;           // screen angle: 0 north = screen up
+  const c = Math.cos(sa), s = Math.sin(sa);
+  // Flash sits a few pixels out along the barrel.
+  const f1 = flash(fx, x, y, 7, 0.07, SP_HOT, Math.max(0.5, thin));
+  f1.ox = c * 4; f1.oy = s * 4;
+  const f2 = flash(fx, x, y, 11, 0.12, SP_WARM, 0.5 * Math.max(0.5, thin), 0, F_GLOW, 0.3);
+  f2.ox = c * 7; f2.oy = s * 7;
+  // One bright streak out along the bearing (the blast cone).
+  particle(fx, K_SPARK, x, y, c * 3, s * 3, c * rnd(140, 180), s * rnd(140, 180), 9,
+    0.09, 1, 0, 1);
+  if (thin > 0.5) burst(fx, K_SPARK, x, y, 1, 50, 90, 7, 0.08, 0.14, 1, 0, 0.7, sa, 0.7, 3);
+  // Smoke puffs blown out along the bearing, drifting.
+  const n = Math.max(1, Math.round(3 * thin));
+  for (let i = 0; i < n; i++) {
+    const v = rnd(18, 34), a = sa + (Math.random() - 0.5) * 0.6;
+    particle(fx, K_SMOKE, x, y, c * 5, s * 5, Math.cos(a) * v, Math.sin(a) * v, 2.2,
+      rnd(0.8, 1.2), rnd(2.2, 3.2), 6, rnd(0.3, 0.42));
+  }
+  addTrauma(fx, 0.03, GUN_TRAUMA_CAP);
+}
+
+// splash: a shell lands in the sea. White plume pops, a foam ring spreads.
+function splash(fx, x, y) {
+  const thin = 1 / (1 + 0.3 * fx.splashLoad);
+  fx.splashLoad += 1;
+  flash(fx, x, y, 7, 0.32, SP_FOAM, 0.85, 0, F_GLOW, 0.5);
+  ring(fx, x, y, 2, 16, 0.9, 5, 1, 0.75);
+  if (thin > 0.6) ring(fx, x, y, 1, 9, 0.6, 5, 1, 0.35, 0.12);
+  const nd = Math.max(2, Math.round(5 * thin));
+  for (let i = 0; i < nd; i++) {
+    const a = Math.random() * Math.PI * 2, v = rnd(20, 48);
+    particle(fx, K_DROP, x, y, 0, 0, Math.cos(a) * v, Math.sin(a) * v, 4.5,
+      rnd(0.3, 0.5), 1.6, 0, 0.9);
+  }
+  const nf = Math.max(1, Math.round(3 * thin));
+  for (let i = 0; i < nf; i++) {
+    const a = Math.random() * Math.PI * 2, v = rnd(3, 8);
+    particle(fx, K_FOAM, x, y, Math.cos(a) * 2, Math.sin(a) * 2, Math.cos(a) * v, Math.sin(a) * v,
+      1.5, rnd(0.7, 0.95), rnd(2.5, 3.5), 7, rnd(0.3, 0.42));
+  }
+}
+
+// boatKill: small boat destroyed. Compact fireball, debris, smoke, water ring.
+// Clearly smaller than an intercept.
+function boatKill(fx, x, y, heading) {
+  const thin = 1 / (1 + 0.25 * fx.gunLoad);
+  flash(fx, x, y, 13, 0.1, SP_HOT, 1);
+  flash(fx, x, y, 19, 0.45, SP_WARM, 0.55, 0, F_GLOW, 0.3);
+  ring(fx, x, y, 2, 15, 0.3, 3, 1, 0.6);
+  ring(fx, x, y, 3, 26, 1.0, 5, 1, 0.55, 0.05);
+  // Debris carries on a little along the boat's heading.
+  const sa = heading - Math.PI / 2;
+  burst(fx, K_SPARK, x, y, Math.round(6 * thin), 50, 130, 4.5, 0.25, 0.5, 1, 0, 1);
+  burst(fx, K_DEBRIS, x, y, Math.round(5 * thin), 25, 75, 2.5, 0.6, 1.1, 1.6, 0, 1, sa, 2.4);
+  burst(fx, K_EMBER, x, y, 2, 10, 30, 2.2, 0.5, 0.9, 2, 0, 0.8);
+  smoke(fx, x, y, Math.max(2, Math.round(4 * thin)), 4, 2.4, 3.5, 8, 0.36, 8);
+  for (let i = 0; i < 2; i++) {
+    const a = Math.random() * Math.PI * 2;
+    particle(fx, K_FOAM, x, y, Math.cos(a) * 3, Math.sin(a) * 3, Math.cos(a) * 6, Math.sin(a) * 6,
+      1.5, rnd(1, 1.4), 3, 7, 0.3);
+  }
+  addTrauma(fx, 0.12, INTERCEPT_TRAUMA_CAP);
+}
+
 // ---------------------------------------------------------------- update
 
 export function updateFx(fx, dtReal) {
@@ -411,6 +494,8 @@ export function updateFx(fx, dtReal) {
   fx.shakeT += dt * 30;
   fx.hitStop = fx.hitStop > dt ? fx.hitStop - dt : 0;
   fx.load = fx.load > dt * 2 ? fx.load - dt * 2 : 0;
+  fx.gunLoad = fx.gunLoad > dt * 2 ? fx.gunLoad - dt * 2 : 0;
+  fx.splashLoad = fx.splashLoad > dt * 2 ? fx.splashLoad - dt * 2 : 0;
   if (fx.edge > 0) { fx.edge -= dt / fx.edgeLife * 0.7; if (fx.edge < 0) fx.edge = 0; }
   if (fx.dark > 0) { fx.dark -= dt / fx.darkLife; if (fx.dark < 0) fx.dark = 0; }
 
@@ -514,7 +599,8 @@ function buildSprites() {
     radialSprite([0, 'rgba(235,250,255,1)', 0.25, 'rgba(160,225,255,0.7)', 0.6, 'rgba(110,200,255,0.18)', 1, 'rgba(90,190,255,0)']),
     radialSprite([0, 'rgba(120,138,156,0.9)', 0.45, 'rgba(98,114,132,0.55)', 0.8, 'rgba(80,96,114,0.15)', 1, 'rgba(70,86,104,0)']),
     radialSprite([0, 'rgba(230,200,170,0.85)', 0.3, 'rgba(190,140,110,0.45)', 0.7, 'rgba(140,110,100,0.1)', 1, 'rgba(120,100,95,0)']),
-    radialSprite([0, 'rgba(255,240,200,1)', 0.3, 'rgba(255,170,100,0.7)', 0.65, 'rgba(255,110,60,0.2)', 1, 'rgba(255,90,50,0)'])
+    radialSprite([0, 'rgba(255,240,200,1)', 0.3, 'rgba(255,170,100,0.7)', 0.65, 'rgba(255,110,60,0.2)', 1, 'rgba(255,90,50,0)']),
+    radialSprite([0, 'rgba(240,250,255,0.95)', 0.3, 'rgba(210,235,250,0.7)', 0.65, 'rgba(170,210,235,0.22)', 1, 'rgba(150,200,230,0)'])
   ];
 }
 
@@ -564,7 +650,7 @@ export function drawFx(ctx, cam, fx) {
   ctx.globalCompositeOperation = 'source-over';
   for (let i = 0; i < P.n; i++) {
     const p = P.items[i];
-    if (p.kind !== K_SMOKE) continue;
+    if (p.kind !== K_SMOKE && p.kind !== K_FOAM) continue;
     const k = p.age / p.life;
     // Fade in over the first 10 %, then out.
     const a = p.alpha * (k < 0.1 ? k / 0.1 : (1 - k) * (1 - k) / 0.81);
@@ -573,7 +659,7 @@ export function drawFx(ctx, cam, fx) {
     const sx = (p.ax - camX) * inv + cx + p.ox * z, sy = (camY - p.ay) * inv + cy + p.oy * z;
     if (sx < -r || sy < -r || sx > W + r || sy > H + r) continue;
     ctx.globalAlpha = a;
-    ctx.drawImage(sp[SP_SMOKE], sx - r, sy - r, r * 2, r * 2);
+    ctx.drawImage(sp[p.kind === K_FOAM ? SP_FOAM : SP_SMOKE], sx - r, sy - r, r * 2, r * 2);
   }
 
   // Bright parts. Plain source-over: on a near-black map it looks almost the
@@ -609,7 +695,7 @@ export function drawFx(ctx, cam, fx) {
       const inv1 = 1 - k;
       const a = f.alpha * inv1 * inv1 * fs;
       if (a <= 0.004) continue;
-      const sx = (f.ax - camX) * inv + cx, sy = (camY - f.ay) * inv + cy;
+      const sx = (f.ax - camX) * inv + cx + f.ox * z, sy = (camY - f.ay) * inv + cy + f.oy * z;
       const r = f.r * z * (1 - f.grow + f.grow * easeOutCubic(k));
       if (sx < -r || sy < -r || sx > W + r || sy > H + r) continue;
       ctx.globalAlpha = a;
@@ -653,7 +739,7 @@ export function drawFx(ctx, cam, fx) {
   for (let b = 0; b < SPARK_BUCKETS; b++) BK[b] = 0;
   for (let i = 0; i < P.n; i++) {
     const p = P.items[i];
-    if (p.kind === K_SMOKE) continue;
+    if (p.kind === K_SMOKE || p.kind === K_FOAM) continue;
     const k = p.age / p.life;
     if (p.kind === K_SPARK) {
       const a = p.alpha * (1 - k * k);
@@ -678,7 +764,7 @@ export function drawFx(ctx, cam, fx) {
       const a = p.alpha * (1 - k);
       if (a <= 0.004) continue;
       ctx.globalAlpha = a;
-      ctx.fillStyle = DEBRIS_COL[k < 0.25 ? 0 : k < 0.6 ? 1 : 2];
+      ctx.fillStyle = p.kind === K_DROP ? FOAM_COL : DEBRIS_COL[k < 0.25 ? 0 : k < 0.6 ? 1 : 2];
       const s = p.size * (1 - 0.4 * k);
       ctx.fillRect(sx - s / 2, sy - s / 2, s, s);
     }

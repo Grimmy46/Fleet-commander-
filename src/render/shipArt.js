@@ -26,6 +26,7 @@ import { C } from './theme.js';
 export const BURKE = {
   lengthM: ARLEIGH_BURKE.lengthM,
   beamM: ARLEIGH_BURKE.beamM,
+  gunX: 56.6,
 };
 
 // Palette anchored to theme.js (sea #050c16, own #7fd8ff, ink #e9f4ff)
@@ -247,15 +248,23 @@ const P_SUPER_03 = (() => {
     [-6.2, -3.0],
     [-4.4, -1.85],
   ], true);
-  // Mk 45 5-inch stealth gun turret
-  addPoly(p, [
-    [59.0, 0.9],
-    [57.2, 1.55],
-    [54.6, 1.55],
-    [54.6, -1.55],
-    [57.2, -1.55],
-    [59.0, -0.9],
-  ], true);
+  return p;
+})();
+
+// Mk 45 5-inch turret & barrel in local mount coordinates (pivot at BURKE.gunX = 56.6)
+const P_GUN_TURRET_LOCAL = polyPath([
+  [2.4, 0.9],
+  [0.6, 1.55],
+  [-2.0, 1.55],
+  [-2.0, -1.55],
+  [0.6, -1.55],
+  [2.4, -0.9],
+], true);
+
+const P_GUN_BARREL_LOCAL = (() => {
+  const p = new Path2D();
+  p.moveTo(2.4, 0);
+  p.lineTo(8.0, 0);
   return p;
 })();
 
@@ -308,7 +317,7 @@ const P_MID_LINES = (() => {
   return p;
 })();
 
-// Tier 1 bright ink accents: 4 SPY-1D phased-array faces, mast, gun barrel, CIWS dome
+// Four AN/SPY-1D phased-array faces (2 forward chamfered, 2 aft raised chamfered)
 const P_SPY_ARRAYS = (() => {
   const p = new Path2D();
   // Forward port & starboard AN/SPY-1D phased-array faces (45° forward deckhouse chamfer)
@@ -321,13 +330,6 @@ const P_SPY_ARRAYS = (() => {
   p.lineTo(2.9, 4.6);
   p.moveTo(5.8, -6.6);
   p.lineTo(2.9, -4.6);
-  return p;
-})();
-
-const P_GUN_BARREL = (() => {
-  const p = new Path2D();
-  p.moveTo(59.0, 0);
-  p.lineTo(64.6, 0);
   return p;
 })();
 
@@ -553,10 +555,11 @@ const I_ACCENTS = (() => {
  *
  * @param {CanvasRenderingContext2D} ctx
  * @param {number} pxPerMetre - current pixels per metre for constant-width strokes
- * @param {{ detail?: number }} [opts] - detail in [0, 1]
+ * @param {{ detail?: number, gunBearing?: number }} [opts] - detail in [0, 1], gunBearing in radians CW from bow
  */
 export function drawBurke(ctx, pxPerMetre, opts = {}) {
   const detail = opts && typeof opts.detail === 'number' ? clamp01(opts.detail) : 1;
+  const gunBearing = opts && typeof opts.gunBearing === 'number' ? opts.gunBearing : 0;
   const px = 1 / Math.max(pxPerMetre || 1, 1e-4);
 
   const t1 = smoothstep(0.12, 0.48, detail); // mid detail (bridge, SPY, VLS pads, mast, helipad)
@@ -595,7 +598,7 @@ export function drawBurke(ctx, pxPerMetre, opts = {}) {
     ctx.stroke(P_SUPER_02);
   }
 
-  // Level 3: Pilothouse roof, shrouded stacks, Mk 45 turret
+  // Level 3: Pilothouse roof, shrouded stacks
   ctx.globalAlpha = 1;
   ctx.fillStyle = PAL.super03Fill;
   ctx.fill(P_SUPER_03);
@@ -604,11 +607,20 @@ export function drawBurke(ctx, pxPerMetre, opts = {}) {
   ctx.lineWidth = 0.95 * px;
   ctx.stroke(P_SUPER_03);
 
-  // Mk 45 gun barrel (bright ink)
+  // Mk 45 5-inch gun turret + barrel (rotates about BURKE.gunX by opts.gunBearing)
+  ctx.save();
+  ctx.translate(BURKE.gunX, 0);
+  if (gunBearing) ctx.rotate(gunBearing);
   ctx.globalAlpha = 1;
+  ctx.fillStyle = PAL.super03Fill;
+  ctx.fill(P_GUN_TURRET_LOCAL);
+  ctx.strokeStyle = PAL.own;
+  ctx.lineWidth = 0.95 * px;
+  ctx.stroke(P_GUN_TURRET_LOCAL);
   ctx.strokeStyle = PAL.ink;
   ctx.lineWidth = 1.35 * px;
-  ctx.stroke(P_GUN_BARREL);
+  ctx.stroke(P_GUN_BARREL_LOCAL);
+  ctx.restore();
 
   // Mid-detail line-work & accents (t1)
   if (t1 > 0.01) {

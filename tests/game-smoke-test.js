@@ -1,5 +1,5 @@
 // ═══════════════════════════════════════════════════════════════
-//  GAME SMOKE TEST (0.31) — builds nothing; expects
+//  GAME SMOKE TEST (0.32) — builds nothing; expects
 //  `npm run build:renderer` to have produced out/renderer/.
 //  Serves it over a local HTTP server, opens it in headless
 //  Chromium at 1920x1080 and fails if:
@@ -15,6 +15,11 @@
 //      wave or not shown after it, hover-to-lock with the real mouse,
 //      Space to fire, x20 refused with missiles on radar, and a
 //      passive ship ending on the #end card with "Try again" working
+//    - attack boats (0.32): GUN tile hidden in the missile opening and
+//      shown after N (skip to the boats), Tab switches weapon, a lock
+//      with the wrong weapon is refused, gun lock + Space spends rounds,
+//      x20 allowed with only boats on radar, and the win card after
+//      sailing into the fleet zone
 //  Screenshots: tests/screenshots/game-01-region.png,
 //  game-02-strait.png, game-03-ship.png (+ input and combat checks).
 //
@@ -36,8 +41,10 @@ const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/cs
   '.png': 'image/png', '.jpg': 'image/jpeg', '.mp3': 'audio/mpeg', '.ogg': 'audio/ogg',
   '.json': 'application/json', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.woff': 'font/woff',
   '.wav': 'audio/wav' };
-const EXPECT_VERSION = '0.31.0';
-const EXPECT_SOUND_FILES = 28;
+const EXPECT_VERSION = '0.32.2';
+// Distinct .wav files named in the sound table.
+const EXPECT_SOUND_FILES = new Set(fs.readFileSync(path.resolve(__dirname, '..', 'src', 'audio', 'sounds.js'), 'utf8')
+  .match(/[a-z0-9-]+\.wav/g)).size;
 
 function serve() {
   return new Promise((resolve) => {
@@ -123,7 +130,7 @@ const camOf = (s) => {
   if (!check(ready, 'Game did not set window.__fc.ready within 30 s')) return finish();
 
   const hooks = await page.evaluate(() => ({
-    fc: ['zoomTo', 'orderMove', 'orderSpeed', 'setTimeScale', 'advance', 'startWave', 'lock', 'fire', 'restart']
+    fc: ['zoomTo', 'orderMove', 'orderSpeed', 'setTimeScale', 'advance', 'startWave', 'startFallback', 'weapon', 'lock', 'fire', 'restart']
       .filter((k) => typeof window.__fc[k] !== 'function')
       .concat(window.__fc.fireControl ? [] : ['fireControl'])
       .concat(window.__fc.audio && typeof window.__fc.audio.stats === 'function' ? [] : ['audio.stats']),
@@ -262,7 +269,7 @@ const camOf = (s) => {
   await page.evaluate(() => { window.__fc.world.combat.attack = true; window.__fc.setTimeScale(1); });
   s = await state();
   check(s.combat && s.combat.wave === 0, 'A wave started during the sailing checks');
-  for (const k of ['wave', 'waves', 'inbound', 'over', 'sm2Left', 'hull', 'locks', 'lockDwell', 'missiles', 'interceptors', 'stats'])
+  for (const k of ['wave', 'waves', 'inbound', 'over', 'phase', 'weapon', 'timeCap', 'sm2Left', 'gunRoundsLeft', 'hull', 'locks', 'lockDwell', 'fleet', 'missiles', 'boats', 'shells', 'interceptors', 'stats'])
     check(s.combat && k in s.combat, `render_game_to_text().combat lacks "${k}"`);
   check(!(await visible('#cellWeapon')) && !(await visible('#cellHull')), 'Weapon/hull cells show before the first wave');
   const count = await page.evaluate(() => window.__fc.startWave(1));
@@ -273,6 +280,12 @@ const camOf = (s) => {
   check(await visible('#cellWeapon'), 'Weapon cell hidden after the first wave');
   check(await visible('#cellHull'), 'Hull cell hidden after the first wave');
   check(await visible('#threat'), 'MISSILES INBOUND banner not showing');
+  check(s.combat.phase === 'defend' && s.combat.fleet === null, `Opening is not the defend phase (${s.combat.phase})`);
+  check(!(await visible('#wpnGun')), 'GUN tile shows during the missile opening');
+  await page.keyboard.press('Tab');
+  await frames(2);
+  s = await state();
+  check(s.combat.weapon === 'sm2', `Tab switched to "${s.combat.weapon}" before the gun is on line`);
 
   // Time x20 is refused while missiles are on radar (real click on the button).
   await page.click('#timeBtns button[data-ts="20"]');
@@ -342,6 +355,130 @@ const camOf = (s) => {
     check(!(await visible('#end')), '#end card still showing after Try again');
     check(!(await visible('#cellWeapon')), 'Weapon cell still showing after restart (wave 0)');
   }
+
+  // ── Attack boats (0.32) ──────────────────────────────────────
+  await page.evaluate(() => window.__fc.setTimeScale(1));
+  check(!(await visible('#wpnGun')), 'GUN tile shows before the fall-back order');
+  await page.mouse.click(W / 2, H / 2 + 200);          // focus the map, not a button
+  await page.keyboard.press('n');                      // testing shortcut: skip the missile opening
+  await frames(3);
+  s = await state();
+  console.log(`After N: phase ${s.combat.phase}, wave ${s.combat.wave}, fleet ${s.combat.fleet ? s.combat.fleet.rangeNm + ' NM on ' + s.combat.fleet.bearingDeg : 'none'}`);
+  check(s.combat.phase === 'fallback', `N did not skip to the boat attack (phase ${s.combat.phase})`);
+  check(s.combat.fleet && s.combat.fleet.rangeNm > 15 && s.combat.fleet.rangeNm < 30, 'No fleet about 25 NM away after N');
+  check(s.combat.missiles.length === 0, 'Missiles still on radar after N');
+  check(await visible('#wpnGun'), 'GUN tile hidden after the fall-back order');
+  check(s.combat.gunRoundsLeft === 240, `Gun starts with ${s.combat.gunRoundsLeft} rounds, expected 240`);
+  await shot('game-09-fallback');
+
+  // Set course for the fleet (the first boats wait until the ship is under way).
+  await page.evaluate(([la, lo]) => { window.__fc.orderSpeed(30); window.__fc.orderMove(la, lo); }, [s.combat.fleet.lat, s.combat.fleet.lon]);
+  // Wait for the first boats on radar.
+  for (let i = 0; i < 150; i++) {
+    s = await state();
+    if (s.combat.boats.length || s.combat.over) break;
+    await page.evaluate(() => window.__fc.advance(5));
+  }
+  s = await state();
+  check(s.combat.boats.length >= 1, `No boat on radar ${s.time.toFixed(0)} s after N`);
+  check(s.combat.missiles.length === 0, 'Missiles in the first boat wave');
+  check(!s.combat.over, 'Game over before the first boats');
+  if (s.combat.boats.length) {
+    const b = s.combat.boats[0];
+    console.log(`Boat ${b.track}: ${b.rangeNm} NM, gun ${b.gun}, hit ${b.hitChance}; time cap ${s.combat.timeCap}`);
+    check(/^S\d+/.test(b.track), `Boat track name "${b.track}" does not start with S`);
+    check(b.rangeNm <= 22000 / 1852 + 0.2, `Boat seen at ${b.rangeNm} NM, beyond surface radar`);
+
+    // x20 allowed with boats only (real click), x120 still refused.
+    await page.click('#timeBtns button[data-ts="20"]');
+    await frames(2);
+    s = await state();
+    check(s.timeScale === 20, `x20 refused with only boats on radar (timeScale ${s.timeScale})`);
+    check(s.combat.timeCap === 20, `timeCap ${s.combat.timeCap} with only boats, expected 20`);
+    const t120 = await page.evaluate(() => window.__fc.setTimeScale(120));
+    check(t120 === 20, `__fc.setTimeScale(120) gave ${t120} with boats on radar`);
+    await page.evaluate(() => window.__fc.setTimeScale(1));
+
+    // Tab switches weapon; SM-2 cannot lock a boat.
+    s = await state();
+    if (s.combat.weapon !== 'sm2') await page.keyboard.press('Tab');
+    await frames(2);
+    s = await state();
+    check(s.combat.weapon === 'sm2', 'Could not get back to SM-2');
+    const wrong = await page.evaluate((id) => window.__fc.lock(id), b.id);
+    s = await state();
+    check(wrong === 'wrong weapon' && !s.combat.locks.includes(b.id), `SM-2 lock on a boat was not refused (${wrong})`);
+    await page.keyboard.press('Tab');
+    await frames(2);
+    s = await state();
+    check(s.combat.weapon === 'gun', `Tab did not switch to the gun (${s.combat.weapon})`);
+    check(await page.evaluate(() => document.getElementById('wpnGun').classList.contains('on')), 'GUN tile not highlighted after Tab');
+
+    // Bring the gun to bear: steer at the boat if it sits in the blind arc.
+    let tgt = s.combat.boats.find((q) => q.gun === 'ok');
+    for (let i = 0; i < 20 && !tgt && s.combat.boats.length; i++) {
+      const q = s.combat.boats[0];
+      await page.evaluate(([la, lo]) => { window.__fc.orderSpeed(30); window.__fc.orderMove(la, lo); window.__fc.advance(3); }, [q.lat, q.lon]);
+      s = await state();
+      tgt = s.combat.boats.find((x) => x.gun === 'ok');
+    }
+    check(tgt, 'No boat the gun could bear on');
+    if (tgt) {
+      // Real mouse hover locks the boat with the gun in hand.
+      let locked = false;
+      const th = Date.now();
+      while (Date.now() - th < 2000 && !locked) {
+        const now = await state();
+        const q = now.combat.boats.find((x) => x.id === tgt.id);
+        if (!q) break;
+        if (now.combat.locks.includes(tgt.id)) { locked = true; break; }
+        await page.mouse.move(q.screen.x, q.screen.y);
+        await sleep(100);
+      }
+      if (!locked) locked = (await page.evaluate((id) => window.__fc.lock(id), tgt.id)) !== 'wrong weapon';
+      check(locked, `Could not lock boat ${tgt.track} with the gun`);
+      await page.mouse.move(40, 120);
+      const r0 = (await state()).combat.gunRoundsLeft;
+      await page.keyboard.press('Space');
+      await page.evaluate(() => window.__fc.advance(4));
+      s = await state();
+      console.log(`Gun: rounds ${r0} -> ${s.combat.gunRoundsLeft}, shells in the air ${s.combat.shells}, fired ${s.combat.stats.gunFired}`);
+      check(s.combat.gunRoundsLeft < r0 && s.combat.gunRoundsLeft >= r0 - 3, `Space with the gun did not fire one burst (${r0} -> ${s.combat.gunRoundsLeft})`);
+      await shot('game-10-gun');
+    }
+  }
+
+  // Sail into the fleet zone: put the ship 1 NM outside it and steer in.
+  s = await state();
+  if (s.combat.fleet && !s.combat.over) {
+    await page.evaluate(() => {
+      const w = window.__fc.world, f = w.combat.fleet, sh = w.ship;
+      const dx = sh.x - f.x, dy = sh.y - f.y, k = (f.radius + 1852) / Math.hypot(dx, dy);
+      // map units are metres scaled by latitude; close enough for a 4 NM offset
+      sh.x = f.x + dx * Math.min(1, k); sh.y = f.y + dy * Math.min(1, k);
+      w.combat.threats.length = 0; w.combat.gunQueue.length = 0;   // a quiet last mile
+    });
+    s = await state();
+    await page.evaluate(([la, lo]) => { window.__fc.orderSpeed(30); window.__fc.orderMove(la, lo); }, [s.combat.fleet.lat, s.combat.fleet.lon]);
+    for (let i = 0; i < 40; i++) {
+      s = await state();
+      if (s.combat.over) break;
+      await page.evaluate(() => window.__fc.advance(10));
+    }
+    s = await state();
+    console.log(`Fleet run: over=${s.combat.over}, ${s.combat.fleet ? s.combat.fleet.rangeNm : '?'} NM from the fleet, hull ${s.combat.hull}`);
+    check(s.combat.over === 'won', `Reaching the fleet did not win (over=${s.combat.over})`);
+    const winShown = await page.waitForFunction(() => { const e = document.getElementById('end'); return e && !e.hidden; }, null, { timeout: 6000 })
+      .then(() => true, () => false);
+    check(winShown, '#end card did not appear after reaching the fleet');
+    if (winShown) {
+      const card = await page.evaluate(() => ({ title: document.getElementById('endTitle').textContent, btn: document.getElementById('againBtn').textContent }));
+      console.log(`Win card: "${card.title}", button "${card.btn}"`);
+      check(/FLEET/i.test(card.title), `Win card title "${card.title}" does not mention the fleet`);
+      check(card.btn.trim() === 'Go again', `Win card button says "${card.btn}", expected "Go again"`);
+      await shot('game-11-won');
+    }
+  }
   const au2 = await page.evaluate(() => window.__fc.audio.stats());
   check(au2.failed.length === 0, 'Sound files failed during play: ' + au2.failed.join(', '));
 
@@ -355,6 +492,6 @@ const camOf = (s) => {
       for (const p of [...new Set(problems)]) console.error('  - ' + p);
       process.exit(1);
     }
-    console.log('\nGAME SMOKE TEST PASSED: map renders, ship sails, zoom, right-click, sound, lock, fire, loss and restart work.');
+    console.log('\nGAME SMOKE TEST PASSED: map renders, ship sails, zoom, right-click, sound, lock, fire, loss, restart, boats, gun and the fleet win work.');
   }
 })().catch((e) => { console.error(e); process.exit(1); });

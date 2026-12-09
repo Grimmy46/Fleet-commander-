@@ -7,7 +7,7 @@ import { createRng } from './rng.js';
 import { createShip, updateShip, KTS, MAX_SPEED_KTS } from './ship.js';
 import { ll2xy, isLandXY, inPlayable } from './geo.js';
 import { findRoute } from './nav.js';
-import { createCombat, updateCombat, threatsActive, HULL, COMBAT_MAX_SCALE } from './combat.js';
+import { createCombat, updateCombat, maxTimeScale, HULL } from './combat.js';
 
 export const STEP = 1 / 30;
 export const TIME_SCALES = [1, 5, 20, 120];
@@ -98,8 +98,8 @@ export function orderSpeed(world, kts) {
 }
 
 export function setTimeScale(world, n) {
-  // No fast-forwarding through an attack.
-  const top = threatsActive(world) ? COMBAT_MAX_SCALE : TIME_SCALES[TIME_SCALES.length - 1];
+  // No fast-forwarding through an attack: missiles hold the clock at x5, boats alone at x20.
+  const top = maxTimeScale(world, TIME_SCALES[TIME_SCALES.length - 1]);
   world.timeScale = Math.max(1, Math.min(top, n));
   return world.timeScale;
 }
@@ -111,6 +111,7 @@ export function worldHash(world) {
   let sum = 0;
   for (const t of c.threats) sum += t.x + t.y;
   for (const m of c.interceptors) sum += m.x - m.y;
+  for (const sh of c.shells) sum += sh.x + sh.y;
   return [world.ticks, s.x.toFixed(3), s.y.toFixed(3), s.heading.toFixed(6), s.speed.toFixed(6), s.waypoints.length, world.rng.state,
-    s.hull, c.wave, c.threats.length, c.interceptors.length, c.magazine, sum.toFixed(2), c.over || '-'].join('|');
+    s.hull, c.wave, c.threats.length, c.interceptors.length, c.magazine, c.gunRounds, c.shells.length, c.phase, sum.toFixed(2), c.over || '-'].join('|');
 }

@@ -1,4 +1,4 @@
-// Fleet Command: region map, one ship, missile defence.
+// Fleet Command: region map, one ship, missiles and boats, the run to the fleet.
 // Glue only: owns the frame loop and wires simulation, camera, drawing,
 // input and HUD together.
 import '@fontsource/ibm-plex-mono/latin-400.css';
@@ -9,18 +9,18 @@ import '@fontsource/ibm-plex-sans-condensed/latin-600.css';
 import './style.css';
 
 import { createWorld, resetWorld, stepWorld, advanceWorld, orderMove, orderMoveXY, orderStop, orderSpeed, setTimeScale, TIME_SCALES } from './sim/world.js';
-import { orderFire, spawnWave, threatsActive, threatById, engagedCount, timeToImpact, realDist, RADAR_RANGE, COMBAT_MAX_SCALE, WAVES } from './sim/combat.js';
+import { orderFire, spawnWave, beginFallback, threatsActive, threatById, engagedCount, shellsOn, timeToImpact, realDist, gunBears, gunHitChance, fleetDistance, maxTimeScale, RADAR_RANGE, SURFACE_RANGE, GUN, COMBAT_MAX_SCALE, SURFACE_MAX_SCALE, WAVES } from './sim/combat.js';
 import { createFireControl, updateHover, hoverProgress, toggleLock, unlock, clearLocks, pruneLocks, restHover } from './sim/firecontrol.js';
-import { KTS } from './sim/ship.js';
+import { KTS, wrapAngle } from './sim/ship.js';
 import { ll2xy, xy2ll, isLandXY, mapScaleAtY } from './sim/geo.js';
 import { createCamera, resizeCamera, updateCamera, setView, flyTo, regionView, worldToScreen } from './render/camera.js';
 import { drawMap, drawMapOverlay } from './render/map.js';
 import { createShipView, trackShip, addPing, updatePings, drawWake, drawCourse, drawShip, drawPings } from './render/ship.js';
-import { createCombatView, updateCombatView, drawRadar, drawCombat, pickThreat, addPop, noteLock } from './render/combat.js';
+import { createCombatView, updateCombatView, drawRadar, drawGunRing, drawFleet, drawCombat, pickThreat, addPop, noteLock, trackName } from './render/combat.js';
 import { createFx, emitFx, updateFx, drawFx, drawFxScreen, fxShake, fxHitStop, clearFx } from './render/fx.js';
 import { createAudio } from './audio/mixer.js';
 import { SOUNDS } from './audio/sounds.js';
-import { createHud, updateHud, barHeight, hideStart, toggleHelp, toast, clearToast, startHints, hintDone, combatHint, combatHintDone, resetHints, showEnd, hideEnd, setMuteButton } from './ui/hud.js';
+import { createHud, updateHud, barHeight, hideStart, toggleHelp, toast, clearToast, startHints, hintDone, combatHint, combatHintDone, forgetHints, resetHints, showEnd, hideEnd, setMuteButton } from './ui/hud.js';
 import { attachInput } from './input.js';
 import { VERSION } from './version.js';
 
@@ -36,11 +36,15 @@ const fx = createFx();
 const audio = createAudio(SOUNDS);
 let mode = 'start';          // 'start' -> 'play' -> 'over' -> 'play' ...
 let cursor = null;           // mouse position on the screen, or null
-let underCursor = 0;         // id of the missile the mouse is on
+let underCursor = 0;         // id of the missile or boat the mouse is on
+let weapon = 'sm2';          // weapon in hand: 'sm2' (missiles) or 'gun' (boats)
+const heldLocks = { sm2: [], gun: [] };   // locks waiting on the weapon not in hand
+let gunTrain;                // where the gun points, radians from the bow (undefined = fore and aft)
+let lastGun = -99, lastSplash = -99, lastMasked = -99, lastOnWay = -99;
 let overAt = 0;              // real time the fight ended
-let fitWave = 0;             // wave the camera last zoomed out for
+let fitKey = '';             // wave and kind the camera last zoomed out for
 const TOP_INSET = 100;       // px under the top edge taken by the alert banner and hint
-let lastAlert = -99, lastPip = -99, lastTick = -99;
+let lastAlert = -99, lastPip = -99, lastTick = -99, lastAlertSurface = false;
 let dpr = 1;
 let realTime = 0;            // seconds of real time, for animation only
 let lastFrame = 0;
@@ -74,14 +78,17 @@ function restart() {
   if (mode !== 'over' || hud.el.end.hidden) return;      // only once the card is up
   document.body.classList.remove('ended');
   clearToast(hud);
-  fitWave = 0;
+  fitKey = '';
+  weapon = 'sm2';
+  heldLocks.sm2 = []; heldLocks.gun = [];
+  gunTrain = undefined;
   resetWorld(world);
   clearLocks(fc);
   clearFx(fx);
   combatView.pops.length = 0;
   shipView.trail.length = 0;
   hideEnd(hud);
-  resetHints(hud);
+  forgetHints(hud);
   mode = 'play';
   setTimeScale(world, PATROL_TIME_SCALE);
   cam.follow = false;
@@ -89,14 +96,41 @@ function restart() {
   audio.play('uiClick');
 }
 
-// Zoom out so the whole radar picture is on the screen.
-function combatView_fit() {
-  if (fitWave === world.combat.wave) return;      // later groups of the same wave leave the player's view alone
-  fitWave = world.combat.wave;
+// Zoom so the whole picture is on the screen: the radar ring for missiles,
+// the gun ring for boats on their own.
+function combatView_fit(kind) {
+  const key = world.combat.wave + kind;
+  if (fitKey === key) return;                     // later groups of the same wave leave the player's view alone
+  fitKey = key;
+  let air = kind === 'air';
+  for (const t of world.combat.threats) if (t.detected && t.kind === 'air') air = true;
+  const reach = air ? RADAR_RANGE * 1.05 : SURFACE_RANGE * 1.25;
   const radius = Math.min(cam.w / 2 - 24, cam.h / 2 - Math.max(TOP_INSET + 8, barHeight(hud) + 12));
-  const mpp = (RADAR_RANGE * 1.05 * mapScaleAtY(world.ship.y)) / Math.max(120, radius);
+  const mpp = (reach * mapScaleAtY(world.ship.y)) / Math.max(120, radius);
   cam.follow = true;
   flyTo(cam, world.ship.x, world.ship.y, mpp, 1.1);
+}
+
+// The fleet's zone in map units, for drawing.
+function fleetZone() {
+  const f = world.combat.fleet;
+  return f ? { x: f.x, y: f.y, r: f.radius * mapScaleAtY(f.y) } : null;
+}
+
+function selectWeapon(w, quiet = false) {
+  if (mode !== 'play' || w === weapon) return;
+  if (w === 'gun' && world.combat.phase !== 'fallback') return;      // not on line yet
+  // Each weapon keeps its own locks, so a switch and back loses nothing.
+  heldLocks[weapon] = fc.locked.slice();
+  weapon = w;
+  clearLocks(fc);
+  for (const id of heldLocks[w]) if (world.combat.threats.some((t) => t.id === id)) fc.locked.push(id);
+  heldLocks[w] = [];
+  restHover(fc, 0);
+  if (!quiet) audio.play('weaponSwitch');
+  toast(hud, w === 'gun' ? '5-INCH GUN · BOATS' : 'SM-2 · MISSILES', false, 1.3);
+  if (w === 'gun') combatHintDone(hud, 'boats');
+  combatHintDone(hud, 'both');
 }
 
 function lockSound(result, t) {
@@ -105,7 +139,7 @@ function lockSound(result, t) {
     emitFx(fx, 'lockOn', { x: t.x, y: t.y });
     audio.play(result === 'full' ? 'lockFull' : 'lockOn');
     combatHintDone(hud, 'lock');
-    combatHint(hud, 'fire');
+    combatHint(hud, t.kind === 'surface' ? 'gunfire' : 'fire');
   } else if (result === 'capped') {
     audio.play('refused');
     toast(hud, 'ALL 4 LOCKS IN USE · FIRE OR PRESS C TO CLEAR', true, 2);
@@ -126,6 +160,14 @@ const actions = {
       if (threatsActive(world)) toast(hud, 'NOTHING LOCKED', true, 1.4);
       return;
     }
+    if (weapon === 'gun') {
+      // The gun keeps its locks: fire again until the boat is gone.
+      const n = orderFire(world, fc.locked, 'gun');
+      if (!n) return;                     // 'masked', 'outOfRange' or 'gunEmpty' says why
+      combatHintDone(hud, 'gunfire');
+      combatHint(hud, 'again', 7);
+      return;
+    }
     const n = orderFire(world, fc.locked);
     clearLocks(fc);
     restHover(fc, underCursor);
@@ -133,13 +175,29 @@ const actions = {
     combatHintDone(hud, 'fire');
     toast(hud, n === 1 ? 'BIRD AWAY' : `${n} BIRDS AWAY`, false, 1.4);
   },
+  selectWeapon,
+  cycleWeapon() { selectWeapon(weapon === 'sm2' ? 'gun' : 'sm2'); },
+  // Testing shortcut: drop the missile opening and go straight to the boats.
+  skipAhead() {
+    if (mode !== 'play' || world.combat.phase !== 'defend' || world.combat.over) return;
+    const c = world.combat;
+    c.threats.length = 0; c.interceptors.length = 0; c.queue.length = 0; c.inbound = false;
+    clearLocks(fc);
+    beginFallback(world);
+    c.waveTimer = 6;
+    toast(hud, 'SKIPPED TO THE BOAT ATTACK', false, 2);
+  },
   clearLocks() { if (clearLocks(fc)) { audio.play('unlock'); toast(hud, 'LOCKS CLEARED', false, 1.2); } },
   // A tap or right-click on a missile. True if it was used.
   onTarget(sx, sy, touch) {
     if (mode !== 'play') return false;
     const t = pickThreat(cam, world.combat, sx, sy, touch ? 40 : undefined);
     if (!t) return false;
-    if (touch) { lockSound(toggleLock(fc, t.id), t); return true; }
+    if (touch) {
+      if (!canEngage(t)) { wrongWeapon(t); return true; }
+      lockSound(toggleLock(fc, t.id), t);
+      return true;
+    }
     if (unlock(fc, t.id)) { audio.play('unlock'); return true; }
     return false;
   },
@@ -178,7 +236,9 @@ const actions = {
     world.paused = false;
     const got = setTimeScale(world, n);
     audio.play(got === n ? 'timeChange' : 'refused');
-    if (got !== n) toast(hud, `MISSILES INBOUND · TIME HELD AT ×${COMBAT_MAX_SCALE}`, true, 2);
+    if (got !== n) {
+      toast(hud, got <= COMBAT_MAX_SCALE ? `MISSILES INBOUND · TIME HELD AT ×${COMBAT_MAX_SCALE}` : `BOATS CLOSING · TIME HELD AT ×${SURFACE_MAX_SCALE}`, true, 2);
+    }
     hintDone(hud, 'time');
   },
   togglePause() { world.paused = !world.paused; audio.play('timeChange'); },
@@ -200,17 +260,80 @@ resize();
 function handleEvents() {
   for (const ev of world.events) {
     switch (ev.type) {
-      case 'arrived': toast(hud, 'ARRIVED · HOLDING POSITION'); break;
       case 'blocked': toast(hud, 'STOPPED · LAND AHEAD', true, 3.5); break;
-      case 'detected':
-        // One alarm for a group, not one for each missile in it.
-        if (realTime - lastAlert > 4) {
-          lastAlert = realTime;
+      case 'detected': {
+        const surface = ev.kind === 'surface';
+        // One alarm for a group, not one for each contact in it.
+        if (realTime - lastAlert > 4 || surface !== lastAlertSurface) {
+          lastAlert = realTime; lastAlertSurface = surface;
           audio.duck('amb', -10, { holdMs: 1200 });
-          audio.play('alertVampire');
-          combatView_fit();
-          combatHint(hud, 'lock');
+          audio.play(surface ? 'alertSurface' : 'alertVampire');
+          combatView_fit(ev.kind);
+          let air = 0, boats = 0;
+          for (const t of world.combat.threats) if (t.detected) { if (t.kind === 'surface') boats++; else air++; }
+          if (air && boats) combatHint(hud, 'both', 9);
+          else if (surface) { if (weapon !== 'gun') combatHint(hud, 'boats'); }
+          else if (weapon !== 'sm2') combatHint(hud, 'both', 9);
+          else combatHint(hud, 'lock');
         }
+        break;
+      }
+      case 'gunFire': {
+        emitFx(fx, 'gunFire', ev);
+        gunTrain = wrapAngle(ev.heading - world.ship.heading);
+        // At high time compression the gun would turn into a buzz: thin it out.
+        if (realTime - lastGun > 0.11) { lastGun = realTime; audio.play('gunFire'); }
+        break;
+      }
+      case 'splash':
+        emitFx(fx, 'splash', ev);
+        if (realTime - lastSplash > 0.09) { lastSplash = realTime; audio.play('shellSplash', { pan: panOf(ev.x, ev.y) }); }
+        break;
+      case 'boatKill':
+        emitFx(fx, 'boatKill', ev);
+        audio.play('boatKill', { pan: panOf(ev.x, ev.y) });
+        addPop(combatView, ev.x, ev.y, 'KILL', '#ffffff');
+        combatHintDone(hud, 'again');
+        break;
+      case 'masked':
+        if (realTime - lastMasked > 1.2) {
+          lastMasked = realTime;
+          audio.play('gunMasked');
+          toast(hud, 'GUN MASKED · TURN TO BRING IT TO BEAR', true, 2.2);
+          combatHint(hud, 'masked', 8);
+        }
+        break;
+      case 'outOfRange':
+        if (realTime - lastMasked > 1.2) {
+          lastMasked = realTime;
+          audio.play('gunMasked');
+          toast(hud, `OUT OF GUN RANGE · ${Math.round(GUN.range / 1852)} NM`, true, 2);
+        }
+        break;
+      case 'onTheWay':
+        if (realTime - lastOnWay > 1.5) {
+          lastOnWay = realTime;
+          toast(hud, 'ROUNDS ON THE WAY · WAIT FOR THE SPLASH', false, 1.8);
+        }
+        break;
+      case 'gunEmpty':
+        audio.play('dryFire');
+        toast(hud, 'GUN OUT OF ROUNDS', true, 2.5);
+        break;
+      case 'orders':
+        audio.duck('amb', -8, { holdMs: 1400 });
+        audio.play('newOrders');
+        addPing(shipView, ev.x, ev.y, true);
+        toast(hud, 'NEW ORDERS · REJOIN THE FLEET · 5-INCH GUN ON LINE', false, 4.5);
+        combatHint(hud, 'orders');          // stays until the ship is under way for the fleet
+        showFleet();
+        break;
+      case 'underWay':
+        combatHintDone(hud, 'orders');
+        break;
+      case 'fleetReached':
+        audio.play('victory');
+        endGame(true);
         break;
       case 'launch':
         emitFx(fx, 'launch', ev);
@@ -239,7 +362,7 @@ function handleEvents() {
         emitFx(fx, 'shipHit', ev);
         audio.duck('amb', -14, { holdMs: 1500 });
         audio.play('shipHit');
-        toast(hud, ev.hull > 0 ? `HIT · HULL ${ev.hull} OF ${world.ship.maxHull}` : 'HIT', true, 3);
+        toast(hud, ev.hull > 0 ? `${ev.by === 'boat' ? 'BOAT RAMMED US' : 'HIT'} · HULL ${ev.hull} OF ${world.ship.maxHull}` : 'HIT', true, 3);
         break;
       case 'shipLost':
         emitFx(fx, 'shipLost', ev);
@@ -249,12 +372,14 @@ function handleEvents() {
       case 'waveClear':
         audio.play('waveClear');
         toast(hud, `WAVE ${ev.wave} OF ${ev.of} DEFEATED`, false, 3);
-        combatHintDone(hud, 'lock'); combatHintDone(hud, 'fire'); combatHintDone(hud, 'more');
+        combatHintDone(hud, 'lock'); combatHintDone(hud, 'fire'); combatHintDone(hud, 'more'); combatHintDone(hud, 'again');
         break;
       case 'allClear':
-        audio.play('victory');
-        endGame(true);
+        audio.play('waveClear');
+        toast(hud, 'ALL CLEAR · REJOIN THE FLEET', false, 4);
+        combatHintDone(hud, 'again');
         break;
+      case 'arrived': toast(hud, 'ARRIVED · HOLDING POSITION'); break;
       default:
     }
   }
@@ -281,11 +406,32 @@ function endGame(won) {
   }, won ? 1400 : 2600);
 }
 
+// Show the ship and the fleet rendezvous together when the order comes.
+function showFleet() {
+  const f = world.combat.fleet, ship = world.ship;
+  if (!f) return;
+  const half = Math.hypot(f.x - ship.x, f.y - ship.y) / 2 + f.radius * 2;
+  const radius = Math.min(cam.w / 2 - 40, cam.h / 2 - Math.max(TOP_INSET, barHeight(hud)) - 20);
+  cam.follow = false;
+  flyTo(cam, (f.x + ship.x) / 2, (f.y + ship.y) / 2, half / Math.max(120, radius), 1.4);
+}
+
+// Can the weapon in hand engage this contact?
+function canEngage(t) { return (t.kind === 'surface') === (weapon === 'gun'); }
+
+function wrongWeapon(t) {
+  if (combatView.wrongId !== t.id || realTime - combatView.wrongAt > 0.4) audio.play('refused');
+  combatView.wrongId = t.id;
+  combatView.wrongAt = realTime;
+  if (world.combat.phase === 'fallback') combatHint(hud, t.kind === 'surface' ? 'boats' : 'both', 8);
+}
+
 // Hover-to-lock runs on real time, so time compression does not change it.
 function updateLocks(dt) {
   pruneLocks(fc, (id) => !!threatById(world.combat, id));
-  // Paused: look, but no locking. The missile already being dwelt on keeps the cursor when two cross.
-  const t = cursor && !world.paused ? pickThreat(cam, world.combat, cursor.x, cursor.y, undefined, fc.hoverId) : null;
+  // Paused: look, but no locking. The contact already being dwelt on keeps the cursor when two cross.
+  let t = cursor && !world.paused ? pickThreat(cam, world.combat, cursor.x, cursor.y, undefined, fc.hoverId, fc.locked) : null;
+  if (t && !canEngage(t)) { wrongWeapon(t); t = null; }
   underCursor = t ? t.id : 0;
   const result = updateHover(fc, underCursor, dt);
   if (result === 'locked' || result === 'full' || result === 'capped') lockSound(result, t);
@@ -294,13 +440,22 @@ function updateLocks(dt) {
     lastTick = realTime;
     audio.play('lockTick', { rate: 1 + 0.6 * hoverProgress(fc) });
   }
-  // A pip each second for a missile that is nearly on top of the ship.
-  let soonest = Infinity;
-  for (const q of world.combat.threats) if (q.detected) soonest = Math.min(soonest, timeToImpact(world, q));
-  if (soonest < 10 && !world.paused && realTime - lastPip > Math.max(0.35, soonest / 10)) {
+  // A pip that quickens as a missile or a boat gets close to the ship.
+  let urgency = 0;
+  for (const q of world.combat.threats) {
+    if (!q.detected) continue;
+    const u = q.kind === 'surface'
+      ? 1 - (realDist(q.x, q.y, world.ship.x, world.ship.y) - 220) / 2600
+      : 1 - timeToImpact(world, q) / 10;
+    if (u > urgency) urgency = u;
+  }
+  if (urgency > 0 && !world.paused && realTime - lastPip > Math.max(0.35, 1 - urgency)) {
     lastPip = realTime;
     audio.play('threatClose');
   }
+  // The gun trains back fore and aft a few seconds after its last round.
+  if (gunTrain !== undefined && !world.combat.gunQueue.length && !world.combat.shells.length) gunTrain = undefined;
+  combatView.weapon = weapon;
 }
 
 function draw() {
@@ -310,9 +465,11 @@ function draw() {
   cam.x += shake.x * cam.mpp; cam.y -= shake.y * cam.mpp;
   drawMap(ctx, cam, dpr);
   drawRadar(ctx, cam, world, combatView, realTime);
+  drawGunRing(ctx, cam, world, combatView);
+  drawFleet(ctx, cam, world, realTime, threatsActive(world) ? TOP_INSET : 0, barHeight(hud));
   drawWake(ctx, cam, shipView, world.ship);
-  drawCourse(ctx, cam, world.ship, realTime);
-  drawShip(ctx, cam, world.ship, realTime);
+  drawCourse(ctx, cam, world.ship, realTime, fleetZone());
+  drawShip(ctx, cam, world.ship, realTime, gunTrain);
   drawCombat(ctx, cam, world, fc, combatView, realTime, threatsActive(world) ? TOP_INSET : 0, barHeight(hud));
   drawFx(ctx, cam, fx);
   drawPings(ctx, cam, shipView);
@@ -336,7 +493,7 @@ function frame(now) {
   updatePings(shipView, dt);
   updateCamera(cam, dt, world.ship);
   draw();
-  updateHud(hud, world, cam, fc);
+  updateHud(hud, world, cam, fc, weapon);
   requestAnimationFrame(frame);
 }
 
@@ -353,8 +510,9 @@ function advance(seconds) {
   handleEvents();
   pruneLocks(fc, (id) => !!threatById(world.combat, id));
   updateCamera(cam, 0, world.ship);
+  combatView.weapon = weapon;
   draw();
-  updateHud(hud, world, cam, fc);
+  updateHud(hud, world, cam, fc, weapon);
 }
 
 window.__fc = {
@@ -375,16 +533,23 @@ window.__fc = {
   timeScales: TIME_SCALES,
   // Missile defence
   fireControl: fc, audio, fx,
-  startWave(n) {                       // put wave n (1-based; default: the next one) in the air now
+  startWave(n) {                       // put wave n (1-based; default: the next one) in play now
     begin(true);
     const i = n ? n - 1 : world.combat.wave;
     if (world.combat.inbound || i >= WAVES.length) return 0;
+    if (WAVES[i].groups.some((g) => g.rel) && world.combat.phase !== 'fallback') beginFallback(world);
     const count = spawnWave(world, i);
-    advance(8);                        // far enough for radar to see it
+    for (let k = 0; k < 40 && !world.combat.threats.some((t) => t.detected); k++) advance(8);   // far enough to be seen
     return count;
   },
-  lock(id) { return fc.locked.includes(id) ? 'locked' : toggleLock(fc, id); },
-  fire() { actions.fire(); return world.combat.queue.length; },
+  startFallback() { begin(true); actions.skipAhead(); advance(0); return world.combat.phase; },
+  weapon(w) { if (w) selectWeapon(w, true); return weapon; },
+  lock(id) {
+    const t = threatById(world.combat, id);
+    if (!t || !canEngage(t)) return 'wrong weapon';
+    return fc.locked.includes(id) ? 'locked' : toggleLock(fc, id);
+  },
+  fire() { actions.fire(); return weapon === 'gun' ? world.combat.gunQueue.reduce((a, q) => a + q.rounds, 0) : world.combat.queue.length; },
   restart() { if (mode === 'over') { showEnd(hud, world.combat.over === 'won', world); restart(); } return mode; }
 };
 window.advanceTime = (ms) => advance(ms / 1000);
@@ -407,15 +572,30 @@ window.render_game_to_text = () => {
     },
     combat: {
       wave: world.combat.wave, waves: WAVES.length, inbound: world.combat.inbound, over: world.combat.over,
-      sm2Left: world.combat.magazine, hull: s.hull, locks: fc.locked.slice(), lockDwell: r(hoverProgress(fc), 2),
-      missiles: world.combat.threats.filter((t) => t.detected).map((t) => {
+      phase: world.combat.phase, weapon, timeCap: maxTimeScale(world),
+      sm2Left: world.combat.magazine, gunRoundsLeft: world.combat.gunRounds, hull: s.hull, locks: fc.locked.slice(), lockDwell: r(hoverProgress(fc), 2),
+      fleet: world.combat.fleet ? (() => {
+        const f = world.combat.fleet, q = xy2ll(f.x, f.y), p = worldToScreen(cam, f.x, f.y);
+        let b = (Math.atan2(f.x - s.x, f.y - s.y) * 180) / Math.PI; if (b < 0) b += 360;
+        return { lat: r(q.lat, 4), lon: r(q.lon, 4), rangeNm: r(fleetDistance(world) / 1852, 1), bearingDeg: r(b, 0), radiusNm: r(f.radius / 1852, 1), screen: { x: Math.round(p.x), y: Math.round(p.y) } };
+      })() : null,
+      missiles: world.combat.threats.filter((t) => t.detected && t.kind === 'air').map((t) => {
         const q = xy2ll(t.x, t.y), p = worldToScreen(cam, t.x, t.y);
         return {
-          id: t.id, track: 'V' + String(t.track).padStart(2, '0'), type: t.type, lat: r(q.lat, 4), lon: r(q.lon, 4),
+          id: t.id, track: trackName(t), type: t.type, lat: r(q.lat, 4), lon: r(q.lon, 4),
           rangeNm: r(realDist(t.x, t.y, s.x, s.y) / 1852, 1), impactSec: r(timeToImpact(world, t), 1),
           screen: { x: Math.round(p.x), y: Math.round(p.y) }, locked: fc.locked.includes(t.id), interceptorsOnIt: engagedCount(world.combat, t.id)
         };
       }),
+      boats: world.combat.threats.filter((t) => t.detected && t.kind === 'surface').map((t) => {
+        const q = xy2ll(t.x, t.y), p = worldToScreen(cam, t.x, t.y), d = realDist(t.x, t.y, s.x, s.y);
+        return {
+          id: t.id, track: trackName(t), lat: r(q.lat, 4), lon: r(q.lon, 4), rangeNm: r(d / 1852, 1),
+          gun: gunBears(world, t), hitChance: r(gunHitChance(d), 2),
+          screen: { x: Math.round(p.x), y: Math.round(p.y) }, locked: fc.locked.includes(t.id), roundsOnIt: shellsOn(world.combat, t.id)
+        };
+      }),
+      shells: world.combat.shells.length,
       interceptors: world.combat.interceptors.length, stats: world.combat.stats
     },
     camera: { lat: r(c.lat, 5), lon: r(c.lon, 5), mpp: r(cam.mpp, 3), follow: cam.follow },

@@ -11,6 +11,9 @@
 //    - src/sim must not read the wall clock or Math.random
 //  0.31 adds combat.js / firecontrol.js: waves, loss, auto-player balance,
 //  replay with combat, Pk, aborts, magazine, tunnelling, time cap, locks.
+//  0.32 adds attack boats, the 5-inch gun, the fall-back order and the
+//  win by reaching the fleet. BALANCE=1 runs the long balance report
+//  (BALANCE_SEEDS=n, default 30) instead of the short one.
 // ═══════════════════════════════════════════════════════════════
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -358,8 +361,13 @@ const combat = await load('combat.js');
 const fcMod = await load('firecontrol.js');
 const { advanceWorld, resetWorld, worldHash } = worldMod;
 const { SM2, MAGAZINE, HULL, COMBAT_MAX_SCALE, HIT_RADIUS, WAVES, THREAT_TYPES,
-  orderFire, engagedCount, threatById, realDist } = combat;
-const { mapScaleAtY } = geo;
+  orderFire, engagedCount, threatById, realDist,
+  GUN, SURFACE_RANGE, RADAR_RANGE, BOAT_HIT_RADIUS, SURFACE_MAX_SCALE, FLEET, OPENING,
+  gunHitChance, gunBears, shellsOn, beginFallback, fleetDistance, maxTimeScale } = combat;
+const { mapScaleAtY, isLandXY } = geo;
+const { orderMoveXY } = worldMod;
+const navMod = await load('nav.js');
+const NM = 1852;
 
 // Drive stepWorld like the game does (real-time frames of up to 0.1 s at
 // whatever time scale is current) until exactly `target` ticks have run.
@@ -377,34 +385,54 @@ function stepWorldTo(w, target) {
 
 const drain = (w) => { const e = w.events.slice(); w.events.length = 0; return e; };
 
-// Fire one SM-2 at every detected threat that has nothing on it.
-function autoFire(w) {
-  const ids = w.combat.threats.filter((t) => t.detected && engagedCount(w.combat, t.id) === 0).map((t) => t.id);
-  if (ids.length) orderFire(w, ids);
+// The auto-player's hands. Fires one SM-2 at every detected missile with
+// nothing on it, a gun burst at every boat inside `gunFrom` that the gun
+// bears on and has nothing on it, and once the fall-back order is given
+// sails for the fleet at `speed` knots.
+//   sensible: gunFrom 10 km, checks every 1 s
+//   sloppy:   gunFrom 24 km (maximum range, poor odds), checks every 3 s
+const POLICY = {
+  sensible: { gunFrom: 10000, react: 1, speed: 30 },
+  sloppy: { gunFrom: 24000, react: 3, speed: 30 }
+};
+function autoFire(w, { gunFrom = 10000, speed = 30, flee = true } = {}) {
+  const c = w.combat, ship = w.ship;
+  if (c.over) return;
+  if (flee && c.phase === 'fallback' && !ship.waypoints.length) { orderSpeed(w, speed); orderMoveXY(w, c.fleet.x, c.fleet.y); }
+  const air = c.threats.filter((t) => t.detected && t.kind === 'air' && engagedCount(c, t.id) === 0).map((t) => t.id);
+  if (air.length) orderFire(w, air, 'sm2');
+  const range = (t) => realDist(t.x, t.y, ship.x, ship.y);
+  const boats = c.threats.filter((t) => t.detected && t.kind === 'surface' && range(t) <= gunFrom &&
+    gunBears(w, t) === 'ok' && shellsOn(c, t.id) === 0).sort((a, b) => range(a) - range(b)).map((t) => t.id);
+  if (boats.length) orderFire(w, boats, 'gun');
 }
 
-// Play a whole game with autoFire, checking every `slice` sim seconds.
-function autoPlay(seed, { slice = 0.1, limit = 4000 } = {}) {
+// Play the whole mission, deciding every `react` sim seconds.
+function autoPlay(seed, policy = POLICY.sensible, { limit = 7000, untilPhase = null } = {}) {
   const w = createWorld({ seed });
   const counts = {};
   while (!w.combat.over && w.time < limit) {
-    autoFire(w);
-    advanceWorld(w, slice);
+    if (untilPhase && w.combat.phase === untilPhase) break;
+    autoFire(w, policy);
+    advanceWorld(w, policy.react);
     for (const e of drain(w)) counts[e.type] = (counts[e.type] || 0) + 1;
   }
-  return { w, counts, used: MAGAZINE - w.combat.magazine };
+  return { w, counts, used: MAGAZINE - w.combat.magazine, gun: GUN.rounds - w.combat.gunRounds };
 }
 
 // Put one inbound missile on a quiet-sea world, `range` real metres out on
 // true bearing `brgDeg`. Same shape as combat.spawnWave makes.
-function addThreat(w, { type = 'cruise', brgDeg = 0, range = 20000, detected = true } = {}) {
+function addThreat(w, { type = 'cruise', brgDeg = 0, range = 20000, detected = true, at = null } = {}) {
   const c = w.combat, ship = w.ship, s = mapScaleAtY(ship.y), b = brgDeg * Math.PI / 180;
-  const x = ship.x + Math.sin(b) * range * s, y = ship.y + Math.cos(b) * range * s;
-  const t = { id: c.nextId++, track: c.nextTrack++, type, label: THREAT_TYPES[type].label, x, y,
+  const x = at ? at.x : ship.x + Math.sin(b) * range * s, y = at ? at.y : ship.y + Math.cos(b) * range * s;
+  const kind = THREAT_TYPES[type].kind;
+  const t = { id: c.nextId++, track: c.nextTrack++, type, kind, label: THREAT_TYPES[type].label, x, y,
     heading: Math.atan2(ship.x - x, ship.y - y), speed: THREAT_TYPES[type].speed, detected, wave: 1 };
+  if (kind === 'surface') Object.assign(t, { path: null, replan: 0, weave: 0 });
   c.threats.push(t);
   return t;
 }
+const addBoat = (w, o = {}) => addThreat(w, { type: 'boat', ...o });
 
 // Real-metre position of b relative to a.
 const rel = (a, b) => { const s = mapScaleAtY(a.y); return { x: (b.x - a.x) / s, y: (b.y - a.y) / s }; };
@@ -458,6 +486,14 @@ test('combat: createWorld({attack:false}) stays quiet for hours', () => {
   assert.equal(w.combat.stats.threats, 0);
   assert.equal(w.events.filter((e) => e.type === 'detected').length, 0);
   assert.equal(w.combat.over, null);
+  assert.equal(w.combat.phase, 'defend');
+  assert.equal(w.combat.fleet, null);
+  // Even after a manual fall-back order, a quiet sea sends nothing.
+  assert.equal(beginFallback(w), true);
+  advanceWorld(w, 6 * 3600);
+  assert.equal(w.combat.threats.length, 0, 'nothing after 6 h in fallback');
+  assert.equal(w.combat.wave, OPENING, 'no wave beyond the skipped opening');
+  assert.equal(w.combat.stats.threats + w.combat.stats.boats, 0);
 });
 
 test('combat: default world detects wave 1 at about 420-430 s', () => {
@@ -510,32 +546,66 @@ test('combat: a ship that does nothing is hit three times and lost', () => {
   assert.deepEqual({ x: w.ship.x, y: w.ship.y }, p, 'wreck does not move');
 });
 
-test('combat: auto-player wins all waves with no hits on the default seed', () => {
-  const { w, counts, used } = autoPlay(144);
-  assert.equal(w.combat.over, 'won');
-  assert.equal(w.combat.wave, WAVES.length);
-  assert.equal(w.combat.stats.hits, 0);
-  assert.equal(w.ship.hull, HULL);
-  assert.equal(counts.allClear, 1);
-  assert.equal(counts.waveClear, WAVES.length - 1);
-  assert.ok(used <= MAGAZINE);
-  console.log(`# default seed: won in ${w.time.toFixed(0)} s, ${used}/${MAGAZINE} SM-2 used, ${w.combat.stats.missed} misses`);
+test('combat: the opening is three missile-only waves, then the fall-back order', () => {
+  assert.equal(OPENING, 3);
+  assert.equal(WAVES.length, 6);
+  for (let i = 0; i < OPENING; i++) assert.ok(WAVES[i].groups.every((g) => !g.type || THREAT_TYPES[g.type].kind === 'air'), `wave ${i + 1} is missiles only`);
+  for (let i = OPENING; i < WAVES.length; i++) assert.ok(WAVES[i].groups.some((g) => g.type === 'boat'), `wave ${i + 1} has boats`);
+  const { w, counts } = autoPlay(144, POLICY.sensible, { untilPhase: 'fallback' });
+  assert.equal(w.combat.phase, 'fallback');
+  assert.equal(w.combat.wave, OPENING, 'fall-back order comes after the opening, before wave 4');
+  assert.equal(counts.waveClear, OPENING);
+  assert.equal(counts.orders, 1);
+  assert.equal(w.combat.stats.boats, 0, 'no boats in the opening');
+  assert.equal(w.combat.over, null, 'beating the opening does not end the game');
 });
 
-test('combat: auto-player survives across many seeds (balance report)', () => {
-  const N = 100, used = [], lost = [], hitSeeds = [];
+test('combat: sensible auto-player wins the mission on the default seed by reaching the fleet', () => {
+  const { w, counts, used, gun } = autoPlay(144, POLICY.sensible);
+  assert.equal(w.combat.over, 'won');
+  assert.equal(counts.fleetReached, 1, 'won by fleetReached');
+  assert.ok(fleetDistance(w) <= FLEET.radius + 1, 'ship is inside the fleet zone');
+  assert.equal(w.ship.hull, HULL, 'no hits');
+  assert.ok(w.combat.stats.boats > 0 && w.combat.stats.boatsKilled > 0, 'boats came and some were sunk');
+  console.log(`# default seed (sensible): won at ${w.time.toFixed(0)} s, hull ${w.ship.hull}/${HULL}, SM-2 ${used}/${MAGAZINE}, ` +
+    `gun ${gun}/${GUN.rounds}, boats sunk ${w.combat.stats.boatsKilled}/${w.combat.stats.boats}, waves ${w.combat.wave}/${WAVES.length}`);
+});
+
+test('combat: the opening survives across many seeds (cheap balance check)', () => {
+  const N = 60, used = [], lost = [];
   for (let seed = 1; seed <= N; seed++) {
-    const r = autoPlay(seed);
+    const r = autoPlay(seed, POLICY.sensible, { untilPhase: 'fallback' });
     used.push(r.used);
-    if (r.w.combat.over !== 'won') lost.push(seed);
-    if (r.w.combat.stats.hits) hitSeeds.push(seed);
+    if (r.w.combat.over === 'lost' || r.w.combat.phase !== 'fallback') lost.push(seed);
   }
   used.sort((a, b) => a - b);
-  const q = (p) => used[Math.floor(p * (N - 1))];
-  console.log(`# ${N} seeds: SM-2 used min ${used[0]} / median ${q(0.5)} / p90 ${q(0.9)} / max ${used[N - 1]} of ${MAGAZINE}; ` +
-    `lost: [${lost.join(', ')}]; seeds with hits: [${hitSeeds.join(', ')}]`);
-  assert.ok(N - lost.length >= 20, 'survives at least 20 seeds');
-  assert.ok(lost.length <= N * 0.02, `loses at most 2% of seeds (lost ${lost.length})`);
+  console.log(`# opening, ${N} seeds: SM-2 used min ${used[0]} / median ${used[N >> 1]} / max ${used[N - 1]} of ${MAGAZINE}; failed: [${lost.join(', ')}]`);
+  assert.deepEqual(lost, [], 'every seed reaches the fall-back order');
+});
+
+// Full mission balance. Short by default (a few seeds); BALANCE=1 for the report.
+function balance(policy, seeds) {
+  const rows = seeds.map((seed) => { const r = autoPlay(seed, policy); return { seed, over: r.w.combat.over, lostTo: r.w.combat.lostTo, hull: r.w.ship.hull, sm2: r.used, gun: r.gun, sunk: r.w.combat.stats.boatsKilled, boats: r.w.combat.stats.boats, time: r.w.time }; });
+  const pick = (k) => { const a = rows.map((r) => r[k]).sort((x, y) => x - y); return `${a[0]}/${a[a.length >> 1]}/${a[a.length - 1]}`; };
+  const hull = {}; for (const r of rows) hull[r.hull] = (hull[r.hull] || 0) + 1;
+  const lost = rows.filter((r) => r.over !== 'won');
+  return { rows, lost, line: `won ${rows.length - lost.length}/${rows.length}; hull left ${JSON.stringify(hull)}; SM-2 min/med/max ${pick('sm2')}; ` +
+    `gun ${pick('gun')}; boats sunk ${pick('sunk')} of ${pick('boats')}; time ${pick('time')} s; lost: [${lost.map((r) => `${r.seed}:${r.lostTo}`).join(', ')}]` };
+}
+const BAL_N = process.env.BALANCE ? Number(process.env.BALANCE_SEEDS || 30) : 4;
+const BAL_SEEDS = Array.from({ length: BAL_N }, (_, i) => i + 1);
+
+test(`combat: full-mission balance, sensible policy (${BAL_N} seeds)`, () => {
+  const b = balance(POLICY.sensible, BAL_SEEDS);
+  console.log('# sensible: ' + b.line);
+  assert.ok(b.lost.length <= Math.floor(BAL_N * 0.1), 'sensible play wins at least 90%');
+  for (const r of b.rows) if (r.over === 'won') assert.ok(r.sm2 <= MAGAZINE && r.gun <= GUN.rounds);
+});
+
+test(`combat: full-mission balance, sloppy policy (${BAL_N} seeds, report only)`, () => {
+  const b = balance(POLICY.sloppy, BAL_SEEDS);
+  console.log('# sloppy: ' + b.line);
+  for (const r of b.rows) assert.ok(r.over === 'won' || r.over === 'lost', `seed ${r.seed} finished (${r.over})`);
 });
 
 // ── Determinism ────────────────────────────────────────────────
@@ -644,12 +714,13 @@ test('combat: orderFire refuses unknown and undetected ids, stops at an empty ma
 test('combat: nothing flies forever and positions stay finite (full games)', () => {
   for (const seed of [1, 2, 144]) {
     const w = createWorld({ seed });
-    const r = stepChecked(w, 1500, autoFire);
+    const r = stepChecked(w, 1500, (v) => { if (v.ticks % 30 === 0) autoFire(v); });
     assert.equal(r.nan, 0, `seed ${seed}: NaN positions`);
     assert.equal(r.tunnels, 0, `seed ${seed}: interceptor swept through its target unnoticed`);
     assert.equal(r.unresolved, 0, `seed ${seed}: interceptor vanished without an event`);
     assert.ok(r.maxAge <= SM2.maxFlight + STEP, `seed ${seed}: max interceptor age ${r.maxAge}`);
-    assert.equal(w.combat.over, 'won');
+    assert.notEqual(w.combat.over, 'lost', `seed ${seed}: auto-player lost`);
+    for (const sh of w.combat.shells) assert.ok(Number.isFinite(sh.x) && Number.isFinite(sh.y), 'shell positions finite');
   }
 });
 
@@ -851,4 +922,499 @@ test('combat: at x120 the frame stops on the tick that detects a missile', () =>
     assert.equal(w.acc, 0, 'leftover frame time dropped');
     assert.equal(stepWorld(w, 0.1), 15, 'next frame runs at x5 (15 ticks)');
   }
+});
+
+// ═══════════════════════════════════════════════════════════════
+//  0.32 ATTACK BOATS — surface contacts, the 5-inch gun, the
+//  fall-back order and the win by reaching the fleet.
+// ═══════════════════════════════════════════════════════════════
+
+// Tick by tick until `pred(w, events)` is true or `seconds` run out.
+function runUntil(w, seconds, pred) {
+  const n = Math.round(seconds / STEP), all = [];
+  for (let i = 0; i < n; i++) {
+    advanceWorld(w, STEP);
+    const ev = drain(w);
+    all.push(...ev);
+    if (pred && pred(w, ev)) return { done: true, events: all };
+  }
+  return { done: false, events: all };
+}
+const shipDist = (w, t) => realDist(t.x, t.y, w.ship.x, w.ship.y);
+const types = (evs, type) => evs.filter((e) => e.type === type);
+
+// ── Boats: detection, movement, ramming ─────────────────────────
+
+test('boats: constants', () => {
+  assert.equal(THREAT_TYPES.boat.kind, 'surface');
+  assert.ok(Math.abs(THREAT_TYPES.boat.speed - 45 * KTS) < 1e-6, 'boat 45 kts');
+  assert.equal(THREAT_TYPES.cruise.kind, 'air'); assert.equal(THREAT_TYPES.fast.kind, 'air');
+  assert.equal(SURFACE_RANGE, 22000); assert.equal(BOAT_HIT_RADIUS, 220);
+  assert.equal(GUN.burst, 3); assert.equal(GUN.interval, 1.5); assert.equal(GUN.rounds, 240);
+  assert.equal(GUN.range, 24000);
+});
+
+test('boats: seen at SURFACE_RANGE and not before; missiles still at RADAR_RANGE', () => {
+  const w = createWorld({ attack: false });
+  const b = addBoat(w, { brgDeg: 200, range: 30000, detected: false });
+  const m = addThreat(w, { brgDeg: 20, range: 70000, detected: false });
+  w.ship.hull = 99;                                        // let the missile land; we only care about first sight
+  const at = {};
+  for (let i = 0; i < 30 * 600 && !(at.b && at.m); i++) {
+    const db = shipDist(w, b), dm = shipDist(w, m);
+    advanceWorld(w, STEP);
+    const ev = drain(w);
+    for (const e of types(ev, 'detected')) at[e.kind === 'surface' ? 'b' : 'm'] = e;
+    if (!b.detected) assert.ok(shipDist(w, b) > SURFACE_RANGE - 1e-6, 'boat inside 22 km but not detected');
+    if (b.detected && !at.bDist) at.bDist = shipDist(w, b), at.bPrev = db;
+    if (m.detected && !at.mDist) at.mDist = shipDist(w, m), at.mPrev = dm;
+  }
+  assert.ok(at.b && at.b.kind === 'surface', "boat raised 'detected' with kind 'surface'");
+  assert.ok(at.m && at.m.kind === 'air', "missile raised 'detected' with kind 'air'");
+  assert.ok(at.bDist <= SURFACE_RANGE && at.bPrev > SURFACE_RANGE - 50, `boat seen at ${at.bDist.toFixed(0)} m`);
+  assert.ok(at.mDist <= RADAR_RANGE && at.mPrev > RADAR_RANGE, `missile seen at ${at.mDist.toFixed(0)} m`);
+  // Real waves: every boat is first seen just inside 22 km.
+  const v = createWorld({ seed: 9 });
+  beginFallback(v);
+  orderSpeed(v, 30); orderMoveXY(v, v.combat.fleet.x, v.combat.fleet.y);
+  let seen = 0;
+  const prev = new Map();
+  for (let i = 0; i < 30 * 1500 && !v.combat.over; i++) {
+    for (const t of v.combat.threats) prev.set(t.id, { d: shipDist(v, t), detected: t.detected });
+    advanceWorld(v, STEP);
+    drain(v);
+    for (const t of v.combat.threats) {
+      const p = prev.get(t.id);
+      if (!p || p.detected || !t.detected) continue;
+      const lim = t.kind === 'surface' ? SURFACE_RANGE : RADAR_RANGE;
+      assert.ok(shipDist(v, t) <= lim && p.d > lim - 100, `${t.type} ${t.id} seen at ${shipDist(v, t).toFixed(0)} m (was ${p.d.toFixed(0)})`);
+      if (t.kind === 'surface') seen++;
+    }
+    if (v.combat.wave > OPENING + 1) break;
+  }
+  assert.ok(seen >= 3, `wave 4 boats were seen (${seen})`);
+});
+
+test('boats: never on land, from spawn to the end, over several seeded missions', () => {
+  let boats = 0, samples = 0;
+  for (const seed of [1, 2, 3, 4, 5, 6]) {
+    const w = createWorld({ seed });
+    beginFallback(w);                       // straight to the boat waves
+    orderSpeed(w, seed % 2 ? 30 : 12);
+    orderMoveXY(w, w.combat.fleet.x, w.combat.fleet.y);
+    const seen = new Set();
+    for (let i = 0; i < 30 * 3600 && !w.combat.over; i++) {
+      advanceWorld(w, STEP);
+      drain(w);
+      if (i % 30 === 0) autoFire(w, { gunFrom: 6000, flee: false });   // keep the ship alive, let boats come close
+      for (const t of w.combat.threats) {
+        if (t.kind !== 'surface') continue;
+        if (!seen.has(t.id)) { seen.add(t.id); boats++; }
+        samples++;
+        assert.ok(!isLandXY(t.x, t.y), `seed ${seed}: boat ${t.id} on land at tick ${w.ticks}`);
+        assert.ok(Number.isFinite(t.x) && Number.isFinite(t.y));
+      }
+    }
+  }
+  console.log(`# boats on land check: ${boats} boats, ${samples} position samples`);
+  assert.ok(boats >= 30, `enough boats sampled (${boats})`);
+});
+
+test('boats: route round a headland instead of over it', () => {
+  // Ship in the inner gulf west of Musandam; boats start east of the peninsula.
+  let rammed = 0;
+  for (const [lat, lon] of [[26.2, 56.6], [26.4, 56.6], [26.6, 56.6]]) {
+    const w = createWorld({ attack: false });
+    const p = ll2xy(lat, lon);
+    assert.equal(isLandXY(p.x, p.y), false);
+    const b = addBoat(w, { at: p, detected: false });
+    const r = runUntil(w, 5400, (v) => {
+      assert.ok(!isLandXY(b.x, b.y), `boat from ${lat},${lon} on land at ${v.time.toFixed(0)} s`);
+      return !threatById(v.combat, b.id);
+    });
+    if (r.done && types(r.events, 'shipHit').length) rammed++;
+  }
+  assert.ok(rammed >= 2, `boats found a way round (rammed ${rammed}/3)`);
+});
+
+test('boats: a boat reaching the ship costs exactly 1 hull and is removed', () => {
+  const w = createWorld({ attack: false });
+  const b = addBoat(w, { brgDeg: 300, range: 4000 });
+  const b2 = addBoat(w, { brgDeg: 120, range: 15000 });
+  let dAtHit = null;
+  const r = runUntil(w, 600, (v, ev) => {
+    const hit = types(ev, 'shipHit')[0];
+    if (hit) return true;
+    dAtHit = shipDist(v, b);
+    assert.ok(dAtHit > BOAT_HIT_RADIUS, 'boat inside ram radius without a hit');
+    return false;
+  });
+  assert.ok(r.done, 'boat reached the ship');
+  const hit = types(r.events, 'shipHit');
+  assert.equal(hit.length, 1);
+  assert.equal(hit[0].by, 'boat');
+  assert.equal(hit[0].hull, HULL - 1);
+  assert.equal(w.ship.hull, HULL - 1, 'exactly one hull');
+  assert.equal(threatById(w.combat, b.id), null, 'boat removed');
+  assert.ok(threatById(w.combat, b2.id), 'the other boat is still coming');
+  assert.ok(dAtHit - THREAT_TYPES.boat.speed * STEP * 2 <= BOAT_HIT_RADIUS, `hit registered at the ram radius (last ${dAtHit.toFixed(0)} m)`);
+  assert.equal(w.combat.stats.hits, 1);
+  // Missile hits say 'missile'.
+  const m = addThreat(w, { brgDeg: 0, range: 3000 });
+  const r2 = runUntil(w, 30, (v, ev) => types(ev, 'shipHit').length > 0);
+  assert.equal(types(r2.events, 'shipHit')[0].by, 'missile');
+  assert.equal(threatById(w.combat, m.id), null);
+});
+
+test('boats: three boats sink the ship and lostTo says boat', () => {
+  const w = createWorld({ attack: false });
+  for (const brg of [0, 120, 240]) addBoat(w, { brgDeg: brg, range: 3000 });
+  runUntil(w, 600, (v) => v.combat.over);
+  assert.equal(w.combat.over, 'lost');
+  assert.equal(w.combat.lostTo, 'boat');
+  assert.equal(w.ship.lost, true);
+  assert.equal(w.combat.shells.length + w.combat.gunQueue.length + w.combat.threats.length, 0, 'everything cleared on loss');
+  assert.equal(orderFire(w, [1], 'gun'), 0);
+});
+
+// ── Weapons ─────────────────────────────────────────────────────
+
+test('weapons: gun engages only surface contacts, SM-2 only air', () => {
+  const w = createWorld({ attack: false });
+  const b = addBoat(w, { brgDeg: 60, range: 8000 });
+  const m = addThreat(w, { brgDeg: 30, range: 40000 });
+  assert.equal(orderFire(w, [b.id], 'sm2'), 0, 'SM-2 at a boat refused');
+  assert.equal(orderFire(w, [b.id]), 0, 'default weapon is SM-2');
+  assert.equal(w.combat.queue.length, 0);
+  assert.equal(orderFire(w, [m.id], 'gun'), 0, 'gun at a missile refused');
+  assert.equal(w.combat.gunQueue.length, 0);
+  assert.equal(orderFire(w, [m.id, b.id], 'gun'), 1, 'mixed list: only the boat taken by the gun');
+  assert.equal(orderFire(w, [m.id, b.id], 'sm2'), 1, 'mixed list: only the missile taken by SM-2');
+  assert.deepEqual(w.combat.queue, [m.id]);
+  assert.deepEqual(w.combat.gunQueue.map((q) => q.id), [b.id]);
+  const r = runUntil(w, 6, null);
+  assert.ok(types(r.events, 'launch').every((e) => e.targetId === m.id), 'SM-2 only launched at the missile');
+  assert.ok(types(r.events, 'gunFire').every((e) => e.targetId === b.id), 'gun only fired at the boat');
+});
+
+test('gun: one order is a burst of 3 rounds, 1.5 s apart; re-ordering tops up, never stacks', () => {
+  const w = createWorld({ seed: 4, attack: false });
+  const b = addBoat(w, { brgDeg: 60, range: 20000 });      // far: low hit chance, long flight
+  assert.equal(orderFire(w, [b.id], 'gun'), 1);
+  assert.equal(shellsOn(w.combat, b.id), GUN.burst);
+  assert.equal(orderFire(w, [b.id], 'gun'), 0, 'a full burst is already on the way');
+  assert.equal(orderFire(w, [b.id, b.id], 'gun'), 0);
+  assert.ok(w.events.some((e) => e.type === 'onTheWay' && e.targetId === b.id), 'the refusal says why');
+  assert.equal(shellsOn(w.combat, b.id), GUN.burst, 'still one burst after re-ordering');
+  assert.equal(w.combat.gunQueue.length, 1);
+  const r = runUntil(w, 10, null);
+  const fires = types(r.events, 'gunFire');
+  assert.equal(fires.length, GUN.burst, 'exactly 3 rounds');
+  for (let i = 1; i < fires.length; i++) assert.ok(Math.abs(fires[i].time - fires[i - 1].time - GUN.interval) < STEP * 1.01, 'rounds 1.5 s apart');
+  assert.equal(w.combat.gunRounds, GUN.rounds - GUN.burst);
+  assert.equal(w.combat.stats.gunFired, GUN.burst);
+  // Mid-burst top-up: queued rounds go back up to a burst, never above it.
+  const v = createWorld({ seed: 4, attack: false });
+  const c = addBoat(v, { brgDeg: 60, range: 20000 });
+  orderFire(v, [c.id], 'gun');
+  runUntil(v, 0.1, null);                                   // first round away
+  assert.equal(v.combat.gunQueue[0].rounds, GUN.burst - 1);
+  // One round in the air and two waiting: firing again adds nothing, in the queue or in the air.
+  assert.equal(orderFire(v, [c.id], 'gun'), 0);
+  assert.equal(shellsOn(v.combat, c.id), GUN.burst, 'never more than one burst on the way to a boat');
+  runUntil(v, 4, null);                                     // the whole burst is in the air, none has landed (20 km)
+  assert.equal(v.combat.shells.length, GUN.burst);
+  assert.equal(orderFire(v, [c.id], 'gun'), 0, 'no new rounds while the burst is still flying');
+  assert.equal(v.combat.gunRounds, GUN.rounds - GUN.burst);
+});
+
+test('gun: rounds count down and gunEmpty at 0', () => {
+  const w = createWorld({ seed: 2, attack: false });
+  const b = addBoat(w, { brgDeg: 60, range: 22000 });
+  w.combat.gunRounds = 2;
+  assert.equal(orderFire(w, [b.id], 'gun'), 1);
+  assert.equal(shellsOn(w.combat, b.id), 2, 'burst limited to the rounds left');
+  const r = runUntil(w, 5, null);
+  assert.equal(types(r.events, 'gunFire').length, 2);
+  assert.equal(w.combat.gunRounds, 0);
+  assert.ok(types(r.events, 'gunEmpty').length >= 1, "'gunEmpty' when the last round goes");
+  assert.equal(w.combat.gunQueue.length, 0);
+  assert.equal(orderFire(w, [b.id], 'gun'), 0, 'nothing left to fire');
+  assert.equal(types(drain(w), 'gunEmpty').length, 1, "refused order raises 'gunEmpty'");
+  runUntil(w, 5, null);
+  assert.equal(w.combat.gunRounds, 0, 'never negative');
+});
+
+test('gun: masked astern and out of range refuse with the right event', () => {
+  const w = createWorld({ attack: false });
+  const hdg = (w.ship.heading * 180) / Math.PI;            // 60 at the start
+  const astern = hdg + 180;
+  const cases = [
+    [astern, 5000, 'masked'], [astern + 20, 5000, 'masked'], [astern - 20, 5000, 'masked'],
+    [astern + 30, 5000, 'ok'], [astern - 30, 5000, 'ok'], [hdg, 5000, 'ok'], [hdg + 90, 5000, 'ok'],
+    [hdg, 23500, 'ok'], [hdg, 25000, 'range'], [astern, 25000, 'range']
+  ];
+  for (const [brg, range, want] of cases) {
+    const b = addBoat(w, { brgDeg: brg, range });
+    assert.equal(gunBears(w, b), want, `boat at ${brg - hdg} deg relative, ${range} m`);
+    const n = orderFire(w, [b.id], 'gun');
+    const ev = drain(w);
+    if (want === 'ok') { assert.equal(n, 1); assert.equal(ev.length, 0); }
+    else {
+      assert.equal(n, 0, `${want}: refused`);
+      assert.equal(ev.length, 1);
+      assert.equal(ev[0].type, want === 'masked' ? 'masked' : 'outOfRange');
+      assert.equal(ev[0].targetId, b.id);
+    }
+    w.combat.gunQueue.length = 0;
+    w.combat.threats.length = 0;
+  }
+  // A boat that slips into the blind arc mid-burst: the rest of the burst is dropped.
+  const b = addBoat(w, { brgDeg: hdg, range: 15000 });
+  orderFire(w, [b.id], 'gun');
+  runUntil(w, 0.1, null);
+  w.ship.heading += Math.PI;                               // now dead astern
+  const r = runUntil(w, 3, null);
+  assert.equal(types(r.events, 'masked').length, 1);
+  assert.equal(types(r.events, 'gunFire').length, 0, 'no round fired into the superstructure');
+  assert.equal(w.combat.gunQueue.length, 0);
+});
+
+test('gun: hit chance falls with range and the measured rate matches gunHitChance', () => {
+  assert.ok(Math.abs(gunHitChance(0) - GUN.pNear) < 1e-12);
+  assert.ok(Math.abs(gunHitChance(GUN.range) - GUN.pFar) < 1e-12);
+  let prev = Infinity;
+  for (let r = 0; r <= GUN.range; r += 500) { const p = gunHitChance(r); assert.ok(p <= prev && p > 0 && p < 1); prev = p; }
+  const lines = [];
+  for (const range of [2000, 9000, 18000]) {
+    let shots = 0, hits = 0, expect = 0;
+    for (let seed = 1; seed <= 500; seed++) {
+      const w = createWorld({ seed, attack: false });
+      const b = addBoat(w, { brgDeg: 60, range });
+      orderFire(w, [b.id], 'gun');
+      w.combat.gunQueue[0].rounds = 1;                     // one round per trial
+      const r = runUntil(w, 40, (v) => v.combat.shells.length === 0 && v.combat.gunQueue.length === 0 && v.combat.stats.gunFired === 1);
+      const fire = types(r.events, 'gunFire')[0];
+      assert.ok(fire, 'round fired');
+      shots++; expect += gunHitChance(fire.range);
+      hits += types(r.events, 'boatKill').length;
+      assert.equal(types(r.events, 'boatKill').length + types(r.events, 'splash').length, 1, 'round ended in a kill or a splash');
+    }
+    const p = expect / shots, got = hits / shots, sd = Math.sqrt((p * (1 - p)) / shots);
+    lines.push(`${range / 1000} km: ${got.toFixed(3)} vs ${p.toFixed(3)}`);
+    assert.ok(Math.abs(got - p) < 4 * sd + 0.01, `${range} m: measured ${got.toFixed(3)}, expected ${p.toFixed(3)}`);
+  }
+  console.log('# gun hit rate (measured vs gunHitChance): ' + lines.join('; '));
+});
+
+test('gun: a boat kill removes the rounds still queued for it', () => {
+  let checked = 0;
+  for (let seed = 1; seed <= 60 && checked < 5; seed++) {
+    const w = createWorld({ seed, attack: false });
+    const b = addBoat(w, { brgDeg: 60, range: 1500 });      // close: about 45% a round
+    const other = addBoat(w, { brgDeg: 0, range: 20000 });
+    orderFire(w, [b.id, other.id], 'gun');
+    // Re-order every tick so the target always has rounds waiting.
+    const r = runUntil(w, 15, (v, ev) => {
+      if (types(ev, 'boatKill').some((e) => e.targetId === b.id)) return true;
+      if (threatById(v.combat, b.id)) orderFire(v, [b.id], 'gun');
+      return false;
+    });
+    if (!r.done) continue;
+    checked++;
+    assert.equal(threatById(w.combat, b.id), null);
+    assert.ok(!w.combat.gunQueue.some((q) => q.id === b.id), 'no queued rounds for a dead boat');
+    assert.equal(w.combat.gunRounds, GUN.rounds - types(r.events, 'gunFire').length, 'only rounds actually fired were spent');
+    runUntil(w, 5, null);
+    assert.ok(!w.combat.shells.some((sh) => sh.targetId === b.id), 'shells at a dead boat come down');
+    assert.ok(w.combat.gunQueue.length <= 1, "the other boat's burst is still there or done");
+  }
+  assert.ok(checked >= 3, `kills observed (${checked})`);
+});
+
+// ── Time caps ───────────────────────────────────────────────────
+
+test('time: x5 with missiles in sight, x20 with boats only, x120 with nothing', () => {
+  const w = createWorld({ attack: false });
+  assert.equal(SURFACE_MAX_SCALE, 20);
+  assert.equal(maxTimeScale(w), 120);
+  assert.equal(setTimeScale(w, 120), 120);
+  const hidden = addBoat(w, { range: 30000, detected: false });
+  assert.equal(setTimeScale(w, 120), 120, 'an unseen boat does not cap');
+  const b = addBoat(w, { range: 15000 });
+  assert.equal(maxTimeScale(w), SURFACE_MAX_SCALE);
+  assert.equal(setTimeScale(w, 120), 20, 'boats only: x20');
+  assert.equal(setTimeScale(w, 20), 20);
+  const m = addThreat(w, { range: 40000 });
+  assert.equal(setTimeScale(w, 20), 5, 'a missile in sight: x5');
+  w.combat.threats = w.combat.threats.filter((t) => t !== m);
+  assert.equal(setTimeScale(w, 120), 20, 'missile gone, boat left: x20');
+  w.combat.threats = w.combat.threats.filter((t) => t !== b && t !== hidden);
+  assert.equal(setTimeScale(w, 120), 120, 'all gone: x120');
+});
+
+test('time: a new contact drops the clock to x5 (boats too); boats alone allow x20 again', () => {
+  for (const [kind, add] of [['surface', (w) => addBoat(w, { brgDeg: 90, range: 22500, detected: false })],
+    ['air', (w) => addThreat(w, { brgDeg: 90, range: 56000, detected: false })]]) {
+    const w = createWorld({ attack: false });
+    setTimeScale(w, 120);
+    add(w);
+    let det = null, ran = 0;
+    while (!det && w.time < 200) { ran = stepWorld(w, 0.1); det = types(drain(w), 'detected')[0]; }
+    assert.ok(det, `${kind} detected`);
+    assert.equal(det.kind, kind);
+    assert.equal(w.timeScale, COMBAT_MAX_SCALE, `${kind}: dropped to x5`);
+    assert.ok(Math.abs(w.time - det.time) < STEP / 2, `${kind}: frame stopped on the detecting tick`);
+    assert.equal(setTimeScale(w, 120), kind === 'surface' ? 20 : 5);
+  }
+});
+
+// ── Fall-back and the fleet ─────────────────────────────────────
+
+test('fleet: beginFallback puts the fleet in open water about 25 NM away with a route', () => {
+  const spots = [null, [25.9, 56.0], [26.55, 56.45], [25.0, 57.5], [26.4, 55.3]];
+  for (const spot of spots) {
+    const w = createWorld({ seed: 3 });
+    if (spot) { const p = ll2xy(spot[0], spot[1]); w.ship.x = p.x; w.ship.y = p.y; }
+    assert.equal(beginFallback(w), true);
+    const c = w.combat, f = c.fleet;
+    const d = fleetDistance(w) / NM;
+    const where = spot ? spot.join(',') : 'start';
+    assert.equal(c.phase, 'fallback');
+    assert.ok(f && Number.isFinite(f.x) && f.radius === FLEET.radius, `${where}: fleet set`);
+    assert.ok(!isLandXY(f.x, f.y) && geo.inPlayable(f.x, f.y), `${where}: fleet in open water`);
+    assert.ok(!navMod.isBlockedXY(f.x, f.y), `${where}: fleet clear of the coast buffer`);
+    assert.ok(d >= 17 && d <= 29, `${where}: fleet ${d.toFixed(1)} NM away`);
+    assert.ok(navMod.findRoute(w.ship.x, w.ship.y, f.x, f.y), `${where}: a route to the fleet exists`);
+    assert.ok(orderMoveXY(w, f.x, f.y), `${where}: the ship can be ordered there`);
+    const ev = types(drain(w), 'orders');
+    assert.equal(ev.length, 1); assert.equal(ev[0].phase, 'fallback');
+    assert.equal(beginFallback(w), false, 'second call does nothing');
+  }
+  // From the start position it is about 25 NM, roughly south-west.
+  const w = createWorld();
+  beginFallback(w);
+  const d = fleetDistance(w) / NM;
+  const brg = ((Math.atan2(w.combat.fleet.x - w.ship.x, w.combat.fleet.y - w.ship.y) * 180) / Math.PI + 360) % 360;
+  console.log(`# fleet from the start: ${d.toFixed(1)} NM on ${brg.toFixed(0)} deg`);
+  assert.ok(Math.abs(d - 25) < 4);
+});
+
+test('fleet: the game is won only by entering the fleet zone, from any fallback state', () => {
+  // allClear does not end the game.
+  const w = createWorld({ seed: 5 });
+  beginFallback(w);
+  w.combat.wave = WAVES.length; w.combat.inbound = true; w.combat.threats.length = 0;
+  const r = runUntil(w, 5, null);
+  assert.equal(types(r.events, 'allClear').length, 1);
+  assert.equal(w.combat.over, null, 'allClear alone is not a win');
+  // In the defend phase there is no fleet to reach.
+  const d = createWorld({ seed: 5 });
+  advanceWorld(d, 10);
+  assert.equal(d.combat.fleet, null);
+  assert.equal(fleetDistance(d), Infinity);
+  // Put the ship at the edge of the zone in different situations.
+  const situations = {
+    quiet: () => {},
+    missilesInbound: (v) => { addThreat(v, { brgDeg: 10, range: 40000 }); addThreat(v, { brgDeg: 50, range: 30000 }); },
+    boatsAndGun: (v) => { const b = addBoat(v, { brgDeg: 0, range: 9000 }); orderFire(v, [b.id], 'gun'); runUntil(v, 0.1, null); },
+    interceptorsUp: (v) => { const m = addThreat(v, { brgDeg: 0, range: 50000 }); orderFire(v, [m.id]); runUntil(v, 2, null); },
+    damaged: (v) => { v.ship.hull = 1; },
+    waveMidway: (v) => { v.combat.wave = 4; spawnWaveSafe(v, 4); }
+  };
+  function spawnWaveSafe(v, i) { combat.spawnWave(v, i); }
+  for (const [name, setup] of Object.entries(situations)) {
+    const v = createWorld({ seed: 11 });
+    beginFallback(v);
+    setup(v);
+    drain(v);
+    const f = v.combat.fleet, s = mapScaleAtY(f.y);
+    // Just outside: not yet.
+    v.ship.x = f.x + (f.radius + 300) * s; v.ship.y = f.y;
+    v.ship.waypoints.length = 0; v.ship.speed = 0;
+    const out = runUntil(v, 0.5, null);
+    assert.equal(v.combat.over, null, `${name}: not won outside the zone`);
+    assert.equal(types(out.events, 'fleetReached').length, 0);
+    // Inside: won on the next tick.
+    v.ship.x = f.x + (f.radius - 300) * s;
+    const inn = runUntil(v, STEP, null);
+    assert.equal(v.combat.over, 'won', `${name}: won inside the zone`);
+    assert.equal(types(inn.events, 'fleetReached').length, 1);
+    assert.equal(v.combat.threats.length, 0, `${name}: contacts cleared on the win`);
+    assert.equal(v.combat.gunQueue.length + v.combat.queue.length, 0);
+    assert.equal(orderFire(v, [1], 'gun'), 0, `${name}: no firing after the win`);
+    const h = worldHash(v);
+    advanceWorld(v, 60);
+    assert.equal(v.combat.over, 'won', `${name}: stays won`);
+    assert.equal(drain(v).filter((e) => e.type !== 'arrived').length, 0, `${name}: nothing happens after the win`);
+    assert.ok(h);
+  }
+});
+
+test('fleet: an auto-played mission ends with fleetReached; allClear (if any) came first and did not end it', () => {
+  const { w, counts } = autoPlay(7, POLICY.sensible);
+  assert.equal(w.combat.over, 'won');
+  assert.equal(counts.fleetReached, 1);
+  assert.ok((counts.allClear || 0) <= 1);
+  assert.ok(fleetDistance(w) <= FLEET.radius + 1);
+});
+
+// ── Determinism through a whole mission ─────────────────────────
+
+test('determinism: a full auto-played mission gives the same hash in 1 s slices, ticks and stepWorld frames', () => {
+  const run = (seed, mode) => {
+    const w = createWorld({ seed });
+    if (mode === 'frames') setTimeScale(w, 120);
+    let guard = 0;
+    while (!w.combat.over && w.ticks < 6000 * 30) {
+      autoFire(w, POLICY.sensible);
+      if (mode === 'slices') advanceWorld(w, 1);
+      else if (mode === 'ticks') for (let i = 0; i < 30; i++) advanceWorld(w, STEP);
+      else { stepWorldTo(w, w.ticks + 30); if (w.timeScale < 120 && ++guard % 7 === 0) setTimeScale(w, 120); }
+      w.events.length = 0;
+    }
+    return w;
+  };
+  const a = run(21, 'slices');
+  assert.equal(a.combat.over, 'won', 'mission finished');
+  assert.equal(worldHash(run(21, 'ticks')), worldHash(a), 'tick by tick');
+  assert.equal(worldHash(run(21, 'frames')), worldHash(a), 'game-like frames at changing time scales');
+  assert.equal(worldHash(run(21, 'slices')), worldHash(a), 'same again');
+  assert.notEqual(worldHash(run(22, 'slices')), worldHash(a), 'another seed differs');
+});
+
+test('fleet: the win clears interceptors and shells like the loss does', () => {
+  const w = createWorld({ seed: 11, attack: false });
+  beginFallback(w);
+  const m = addThreat(w, { brgDeg: 0, range: 50000 });
+  const b = addBoat(w, { brgDeg: 0, range: 15000 });
+  orderFire(w, [m.id]); orderFire(w, [b.id], 'gun');
+  runUntil(w, 3, null);
+  assert.ok(w.combat.interceptors.length > 0 && w.combat.shells.length > 0, 'something in the air');
+  w.ship.x = w.combat.fleet.x; w.ship.y = w.combat.fleet.y;
+  runUntil(w, STEP, null);
+  assert.equal(w.combat.over, 'won');
+  assert.equal(w.combat.interceptors.length, 0);
+  assert.equal(w.combat.shells.length, 0);
+});
+
+test('fallback: the first boats wait for the ship to start for the fleet (or ORDERS_GRACE)', async () => {
+  const { ORDERS_GRACE, WAVES: WV } = await import('../src/sim/combat.js');
+  const firstBoat = (w, limit) => runUntil(w, limit, (v) => v.combat.threats.some((t) => t.kind === 'surface'));
+  // Holding still: nothing until the grace runs out, then the wave delay.
+  const a = createWorld({ seed: 8 });
+  beginFallback(a); drain(a);
+  const ra = firstBoat(a, ORDERS_GRACE + WV[OPENING].delay + 60);
+  assert.ok(ra.done, 'boats come in the end');
+  assert.ok(a.time >= ORDERS_GRACE + WV[OPENING].delay - 1, `boats at ${a.time.toFixed(0)} s, before grace + delay`);
+  assert.equal(types(ra.events, 'underWay').length, 1, "'underWay' after the grace");
+  // Under way at 30 kts: 'underWay' within a minute, boats about one delay later.
+  const b = createWorld({ seed: 8 });
+  beginFallback(b); drain(b);
+  orderSpeed(b, 30); orderMoveXY(b, b.combat.fleet.x, b.combat.fleet.y);
+  let tUnder = null;
+  const rb = runUntil(b, 400, (v, ev) => { if (!tUnder && types(ev, 'underWay').length) tUnder = v.time; return v.combat.threats.some((t) => t.kind === 'surface'); });
+  assert.ok(tUnder !== null && tUnder < 90, `underWay at ${tUnder}`);
+  assert.ok(rb.done && b.time - tUnder >= WV[OPENING].delay - 1 && b.time - tUnder <= WV[OPENING].delay + 5, `boats ${(b.time - tUnder).toFixed(0)} s after underWay`);
+  assert.equal(b.combat.underWay, true);
 });
